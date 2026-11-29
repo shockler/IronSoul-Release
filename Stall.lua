@@ -2712,6 +2712,7 @@ button(panel,"BÁN HÀNG",.440,.017,.129,.055,function()
     end
 end,Color.Green)
 
+;(function()
 -- STALL_V64_AUTOBUY_CORE_BEGIN
 -- Rules depend on exact resource class, trusted static skill identity, Mythic,
 -- official minimum and four unique DPS groups; CDR is deliberately excluded.
@@ -2740,7 +2741,7 @@ function AutoBuy.Skill(id,def,name)
     if not wanted then return nil end
     local candidates={}
     if type(def)=="table" then
-        for _,k in ipairs({"SkillName","SkillId","SkillID","Name","DisplayName","Title"}) do
+        for _,k in ipairs({"SkillName","SkillId","SkillID","Skill","NewSkill","Name","DisplayName","Title"}) do
             if type(def[k])=="string" then candidates[#candidates+1]=def[k] end
         end
     end
@@ -2775,7 +2776,8 @@ function AutoBuy.Match(r,rules,own,def,officialMin,nativeName)
     if #hits>0 then return hits,quality end
 end
 function AutoBuy.Receipt(before,after,id,stats,price,balanceBefore,balanceAfter)
-    if type(before)~="table" or type(after)~="table" or balanceAfter==nil
+    if type(before)~="table" or type(after)~="table" or type(balanceAfter)~="number"
+        or type(balanceBefore)~="number" or type(price)~="number"
         or balanceBefore-balanceAfter~=price then return nil end
     local found
     for uuid,row in pairs(after) do
@@ -2788,7 +2790,6 @@ function AutoBuy.Receipt(before,after,id,stats,price,balanceBefore,balanceAfter)
 end
 -- STALL_V64_AUTOBUY_CORE_END
 -- STALL_V64_AUTOBUY_UI_BEGIN
-;(function()
     local rules={}
     for i,name in ipairs({"Sword Scroll","Scythe Scroll","Magic Explosive","Magic Explosive","Gun Gravity","All Mythic Type"}) do
         rules[i]={Name=name,On=false,Quantity=3,Bought=0,Criteria=3,MaxPrice=900}
@@ -2852,7 +2853,14 @@ end
             end
             total=intRange(saved.Total,0,1000000000) or 0
             spent=intRange(saved.Spent,0,100000000000000) or 0
-            if type(saved.Pending)=="table" then pending=saved.Pending end
+            if type(saved.Pending)=="table" then
+                local p=saved.Pending
+                assert(type(p.Before)=="table" and type(p.Id)=="string" and type(p.Stats)=="string"
+                    and intRange(p.Price,1,1000000000) and intRange(p.Balance,0,1000000000)
+                    and type(p.Hits)=="table" and type(p.Key)=="string","bad receipt")
+                for _,i in ipairs(p.Hits) do assert(intRange(i,1,6),"bad rule") end
+                pending=p;attempted[p.Key]=true
+            end
         end)
         if not ok then storageError=true;reportAuto("CONFIG ERROR: "..tostring(err)) end
     end
@@ -2944,18 +2952,12 @@ end
     local ackUntil=0
     B("ACK RECEIPT",.83,.735,.14,.05,function()
         if enabled or not pending or state.AutoBuyWorking then return end
-        if os.clock()>ackUntil then ackUntil=os.clock()+8;reportAuto("Kiểm tra túi/Shards. Bấm ACK lần nữa để bỏ pending (không cộng lượt)");return end
+        if os.clock()>ackUntil then ackUntil=os.clock()+8;reportAuto("Chỉ ACK nếu đã kiểm tra và xác nhận KHÔNG mua. Bấm lại trong 8s");return end
         ackUntil=0
         local old=pending
-        -- Reserve one Type-1 slot conservatively after uncertain purchase.
-        -- A manual reset is available after user verifies actual inventory.
-        local oldCounts={}
-        for _,i in ipairs(old.Hits or {}) do
-            if i<=3 then oldCounts[i]=rules[i].Bought;rules[i].Bought=rules[i].Bought+1 end
-        end
         pending=nil
-        if not save() then pending=old;for i,v in pairs(oldCounts) do rules[i].Bought=v end end
-        refresh();reportAuto("ACK: đã giữ chỗ quota chưa xác minh; kiểm tra trước RESET")
+        if not save() then pending=old;reportAuto("ACK SAVE ERROR");return end
+        refresh();reportAuto("ACK: đã xác nhận thủ công không mua; không cộng lượt")
     end,Color.Red)
     button(panel,"AUTO BUY",.302,.017,.133,.055,function()
         ui.Visible=not ui.Visible
@@ -3014,6 +3016,8 @@ end
         return true
     end
     local nextScan,nextDeep=0,0
+    local retryAfter={}
+    local deepRequested=false
     local function tick()
         if not enabled or state.AutoBuyWorking or state.Busy or state.SaleBusy or saleBusy
             or state.PurchaseBusy or state.PendingPurchase then return end
@@ -3022,6 +3026,7 @@ end
         if pending then stop("RECEIPT chưa xác minh");return end
         if os.clock()<nextScan then return end
         nextScan=os.clock()+3
+        deepRequested=false
         state.AutoBuyWorking=true;state.Busy=true;state.PurchaseBusy=true;state.Cancel=false
         local ok,err=xpcall(function()
             local seq=state.RefreshCount
@@ -3032,7 +3037,7 @@ end
             local candidates={}
             for _,r in ipairs(allRows()) do
                 local key=tostring(r.OwnerUserId).."|"..tostring(r.ListingId)
-                if not attempted[key] and r.Price and r.Price<=money and match(r) then
+                if not attempted[key] and os.clock()>=(retryAfter[key] or 0) and r.Price and r.Price<=money and match(r) then
                     candidates[#candidates+1]=r
                 end
             end
@@ -3041,7 +3046,7 @@ end
                 return tostring(a.ListingId)<tostring(b.ListingId)
             end)
             local r=candidates[1]
-            if not r then reportAuto("ON | Chờ Scroll hợp lệ / đủ Shards");return end
+            if not r then deepRequested=true;reportAuto("ON | Chờ Scroll hợp lệ / đủ Shards");return end
             local slotId=r.Slot
             local key=tostring(r.OwnerUserId).."|"..r.ListingId
             state.ResponseSlot=nil;state.Full[slotId]=nil;state.FullAt[slotId]=nil
@@ -3050,10 +3055,11 @@ end
             local detail=waitFor(function()
                 return state.ResponseSlot==slotId and (state.FullAt[slotId] or 0)>=mark and state.Full[slotId]
             end,6,true)
-            if not detail then return end
+            if not detail then retryAfter[key]=os.clock()+10;return end
             local live=matchingDetail(r)
             local hits=live and match(live)
             if not hits or state.Full[slotId]~=detail or positiveUserId(state.Stalls[slotId])~=r.OwnerUserId then
+                retryAfter[key]=os.clock()+10
                 return
             end
             local before=owned()
@@ -3074,7 +3080,7 @@ end
         end,debug.traceback)
         state.AutoBuyWorking=false;state.Busy=false;state.PurchaseBusy=false;state.Dirty=true
         if not ok then stop("OFF | "..tostring(err):sub(1,150)) end
-        if enabled and not pending and os.clock()>=nextDeep then
+        if enabled and not pending and deepRequested and os.clock()>=nextDeep then
             nextDeep=os.clock()+45
             -- Existing deep scan is read-only. Only when idle, to discover
             -- full listings omitted from the summaries.
@@ -3088,7 +3094,7 @@ end
         while state.Alive do
             task.wait(.5)
             if state.Alive then
-                if pending and not state.AutoBuyWorking and not state.Busy and not state.PurchaseBusy and not state.SaleBusy then
+                if pending and not storageError and marketPlace() and not state.AutoBuyWorking and not state.Busy and not state.PurchaseBusy and not state.SaleBusy then
                     pcall(verifyReceipt)
                 end
                 if enabled then tick() end
@@ -3284,6 +3290,7 @@ local function stallBackLobby()
         say("B LOBBY gửi lỗi: "..tostring(err))
         return false
     end
+    if state.AutoBuyStop then state.AutoBuyStop() end
     state.PendingPurchase=nil -- no pending second-step purchase after leaving
     say("B LOBBY: đã gửi TeleportWorld Lobby. Chờ game xác nhận chuyển map.")
     print("[STALL_B_LOBBY] SENT; server transition not verified")
