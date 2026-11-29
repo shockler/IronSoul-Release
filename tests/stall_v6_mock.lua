@@ -392,3 +392,55 @@ do
         "manual repeat reconciles a late ACK before reserving a new slot")
     print("PASS V6: late confirmed result releases temporary reservation")
 end
+
+-- V6.4 AUTO BUY: production predicates, independent quota, exact receipt.
+do
+    local env={
+        parseRarity=function(d)return d.Rarity end,
+        intRange=function(n,lo,hi)return type(n)=="number" and n%1==0 and n>=lo and n<=hi and n or nil end,
+        validScrollUUID=function(s)return type(s)=="string" and #s>=16 and not s:match("^Scroll_") end
+    }
+    local auto=loadIn(section("-- STALL_V64_AUTOBUY_CORE_BEGIN","-- STALL_V64_AUTOBUY_CORE_END").."\nreturn AutoBuy",env)
+    local rules={}
+    for i=1,6 do rules[i]={On=false,Bought=0,Quantity=3,Criteria=3,MaxPrice=1500} end
+    local r={Type="Scroll",Id="Scroll_Sword_3",Rarity=6,OwnerUserId=5,
+        ListingId="listing-123456789",Price=900,StatCount=4,ParseStatus="OK",MatchedList="ATK+CR+CDR"}
+    local d={ID=r.Id,Rarity=6,CanTrade=true}
+    local function match(name,min)return auto.Match(r,rules,99,d,min or 900,name)end
+    rules[1].On=true
+    assert(match()[1]==1 and auto.Quality(r)==2,"MIN sword regardless skill")
+    r.Price=901;assert(not match())
+    r.Price=900;rules[1].Bought=3;assert(not match(),"quota reached")
+    rules[1].Bought=2;r.OwnerUserId=99;assert(not match(),"never own stall")
+    r.OwnerUserId=5;r.Rarity=5;assert(not match());r.Rarity=6
+    assert(not match(nil,950),"native min, not fixed 900")
+    r.Id="Scroll_Sickle_3";d.ID=r.Id;rules[2].On=true
+    assert(match()[1]==2,"Sickle is Scythe")
+    r.Id="Scroll_Magic_3";d.ID=r.Id;rules[3].On=true;rules[4].On=true
+    assert(not match("Magic Scroll: Super Explosive"),"exact native skill")
+    assert(match("Magic Scroll: Explosive")[1]==3)
+    r.MatchedList="ATK+CR+CD+CDR"
+    local h,q=match("Magic Scroll: Explosive")
+    assert(#h==2 and h[1]==3 and h[2]==4 and q==3,"dedup overlap, CDR excluded")
+    r.Price=1300;assert(match("Magic Scroll: Explosive")[1]==4)
+    r.Price=1501;assert(not match("Magic Scroll: Explosive"))
+    r.Price=1500;rules[4].Criteria=4;assert(not match("Magic Scroll: Explosive"))
+    r.MatchedList="ATK+CR+CD+SKILL+CDR";assert(match("Magic Scroll: Explosive")[1]==4)
+    r.Id="Scroll_Gun_2";d.ID=r.Id;rules[5].On=true
+    assert(match("Gun Scroll: Gravity")[1]==5)
+    assert(not match("Gun Scroll: Anti Gravity"))
+    rules[6].On=true;rules[6].Criteria=4
+    h=match("Gun Scroll: Gravity");assert(#h==2 and h[1]==5 and h[2]==6)
+    r.StatCount=3;assert(not match("Gun Scroll: Gravity"));r.StatCount=4
+    d.Rarity=5;assert(not match("Gun Scroll: Gravity"));d.Rarity=6
+    r.ListingId=nil;assert(not match("Gun Scroll: Gravity"));r.ListingId="listing-123456789"
+    local before={old={Id=r.Id,Stats="a"}}
+    local after={old={Id=r.Id,Stats="a"},new={Id=r.Id,Stats="a"}}
+    assert(auto.Receipt(before,after,r.Id,"a",900,2000,1100)=="new")
+    assert(not auto.Receipt(before,after,r.Id,"a",900,2000,2000),"no currency debit")
+    assert(not auto.Receipt(before,before,r.Id,"a",900,2000,1100),"no new inventory")
+    after.second={Id=r.Id,Stats="a"}
+    assert(not auto.Receipt(before,after,r.Id,"a",900,2000,1100),"ambiguous UUID")
+    assert(not auto.Receipt(before,after,r.Id,"b",900,2000,1100),"wrong attrs")
+    print("PASS V6.4 AUTO BUY: six exact rules, quota, native min, 4-stat score, overlap, purchase receipt")
+end

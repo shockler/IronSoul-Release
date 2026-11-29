@@ -1,8 +1,8 @@
--- IRON SOUL DUNGEON | STALL MARKET v6.3 | nine-column scanner + Ore listing UI + TP + reversible low-FX
+-- IRON SOUL DUNGEON | STALL MARKET v6.4 | AUTO BUY + nine-column scanner + Ore listing UI + TP + reversible low-FX
 -- Source evidence: BoothController:GetAllStalls(), BoothRE:RequestBoothShows,
 -- BoothRE events BoothShows/BoothShowUpdate/StallView/StallRefresh.
--- SCAN/DEEP SCAN are read-only. Purchase occurs ONLY after explicit two-step
--- verification and confirmation, never automatically. No ListStack/Unlist.
+-- SCAN/DEEP SCAN remain read-only. Manual BUY requires two steps.
+-- AUTO BUY is separate, explicit opt-in and verifies each exact listing.
 -- Market/Booth place only. No AIO required. Do not run alongside other market scanners.
 local Players = game:GetService("Players")
 local RS = game:GetService("ReplicatedStorage")
@@ -1072,7 +1072,7 @@ end
 local search=field(panel,"Tên Scroll / Skill / chỉ số / người bán",.014,.092,.37,.050,"")
 local minPrice=field(panel,"Min $",.392,.092,.14,.050,"")
 local maxPrice=field(panel,"Max $",.541,.092,.14,.050,"")
-label(panel,"STALL MARKET v6.3 | SCAN / MUA / BÁN ORE + SCROLL",.014,.018,.72,.058,15,true)
+label(panel,"STALL MARKET v6.4",.014,.018,.28,.058,15,true)
 button(panel,"H ẨN",.825,.017,.081,.055,function()panel.Visible=false end)
 button(panel,"X",.915,.017,.070,.055,function() state.Stop() end,Color.Red)
 local list=Instance.new("ScrollingFrame",panel)
@@ -1506,7 +1506,8 @@ button(panel,"SCAN",.013,.919,.13,.055,requestShows,Color.Green)
 button(panel,"DEEP CÓ NGƯỜI",.149,.919,.155,.055,deepScan)
 button(panel,"STOP",.310,.919,.09,.055,function()
     state.Cancel=true;state.PendingPurchase=nil
-    say("Đã dừng scan / hủy yêu cầu xác nhận mua đang chờ.")
+    if state.AutoBuyStop then state.AutoBuyStop() end
+    say("Đã dừng scan / AUTO BUY / hủy xác nhận mua đang chờ.")
     state.Dirty=true
 end,Color.Red)
 button(panel,"COPY REPORT",.406,.919,.16,.055,function()
@@ -2686,6 +2687,7 @@ local cloneOpenButton=button(panel,"CLONE",.579,.017,.136,.055,function()
     clone.Visible=not clone.Visible
     if clone.Visible then
         sale.Visible=false
+        if state.AutoBuyPanel then state.AutoBuyPanel.Visible=false end
         cloneRefreshInventory()
     end
 end,Color.Green)
@@ -2702,12 +2704,405 @@ sellButton(sale,"QUÉT SCROLL",.425,.072,.32,.05,refreshScrollSale)
 sellButton(sale,"ĐÓNG",.80,.008,.18,.055,function()sale.Visible=false end)
 button(panel,"BÁN HÀNG",.440,.017,.129,.055,function()
     clone.Visible=false
+    if state.AutoBuyPanel then state.AutoBuyPanel.Visible=false end
     sale.Visible=not sale.Visible
     if sale.Visible then
         if not state.SaleInitialized then refreshSale()
         elseif state.ScrollWindowUpdate then state.ScrollWindowUpdate() end
     end
 end,Color.Green)
+
+;(function()
+-- STALL_V64_AUTOBUY_CORE_BEGIN
+-- Rules depend on exact resource class, trusted static skill identity, Mythic,
+-- official minimum and four unique DPS groups; CDR is deliberately excluded.
+local AutoBuy={}
+function AutoBuy.Quality(r)
+    local found={}
+    for _,key in ipairs({"ATK","SKILL","CR","CD"}) do
+        for group in tostring(r.MatchedList or ""):gmatch("[^+]+") do
+            if group==key then found[key]=true end
+        end
+    end
+    local n=0;for _ in pairs(found) do n=n+1 end
+    return n
+end
+function AutoBuy.Class(id)
+    local class=type(id)=="string" and id:match("^Scroll_([^_]+)_%d+$")
+    class=class and class:lower()
+    if class=="sickle" or class=="scythe" then return "scythe" end
+    return class
+end
+function AutoBuy.Skill(id,def,name)
+    -- The name passed here is resolved from native definitions/translation,
+    -- never seller-supplied DisplayName. Exact token only, not substring.
+    local class=AutoBuy.Class(id)
+    local wanted=class=="magic" and "explosive" or class=="gun" and "gravity"
+    if not wanted then return nil end
+    local candidates={}
+    if type(def)=="table" then
+        for _,k in ipairs({"SkillName","SkillId","SkillID","Skill","NewSkill","Name","DisplayName","Title"}) do
+            if type(def[k])=="string" then candidates[#candidates+1]=def[k] end
+        end
+    end
+    if type(name)=="string" then candidates[#candidates+1]=name end
+    for _,v in ipairs(candidates) do
+        local tail=v:lower():match("([^_:]+)$")
+        if tail and tail:match("^%s*(.-)%s*$")==wanted then return wanted end
+    end
+    return nil
+end
+function AutoBuy.Match(r,rules,own,def,officialMin,nativeName)
+    if type(r)~="table" or r.Type~="Scroll" or r.Rarity~=6
+        or type(def)~="table" or parseRarity(def)~=6 or (def.ID and def.ID~=r.Id)
+        or def.CanTrade==false or not r.OwnerUserId or r.OwnerUserId==own
+        or not validScrollUUID(r.ListingId) or not intRange(r.Price,1,1000000000)
+        or (r.Count~=nil and r.Count~=1) then return nil end
+    local class=AutoBuy.Class(r.Id)
+    local skill=AutoBuy.Skill(r.Id,def,nativeName)
+    local explosive=class=="magic" and skill=="explosive"
+    local gravity=class=="gun" and skill=="gravity"
+    local targets={class=="sword",class=="scythe",explosive,explosive,gravity,true}
+    local quality=AutoBuy.Quality(r)
+    local hits={}
+    for i,rule in ipairs(rules) do
+        if rule.On and targets[i] then
+            if i<=3 then
+                if rule.Bought<rule.Quantity and officialMin and r.Price==officialMin then hits[#hits+1]=i end
+            elseif r.StatCount==4 and r.ParseStatus=="OK" and quality>=rule.Criteria
+                and r.Price<=rule.MaxPrice then hits[#hits+1]=i end
+        end
+    end
+    if #hits>0 then return hits,quality end
+end
+function AutoBuy.Receipt(before,after,id,stats,price,balanceBefore,balanceAfter)
+    if type(before)~="table" or type(after)~="table" or type(balanceAfter)~="number"
+        or type(balanceBefore)~="number" or type(price)~="number"
+        or balanceBefore-balanceAfter~=price then return nil end
+    local found
+    for uuid,row in pairs(after) do
+        if before[uuid]==nil and row.Id==id and row.Stats==stats then
+            if found then return nil end
+            found=uuid
+        end
+    end
+    return found
+end
+-- STALL_V64_AUTOBUY_CORE_END
+-- STALL_V64_AUTOBUY_UI_BEGIN
+    local rules={}
+    for i,name in ipairs({"Sword Scroll","Scythe Scroll","Magic Explosive","Magic Explosive","Gun Gravity","All Mythic Type"}) do
+        rules[i]={Name=name,On=false,Quantity=3,Bought=0,Criteria=3,MaxPrice=900}
+    end
+    local path="IronSoul_Stall_AutoBuy_"..tostring(LocalPlayer.UserId)..".json"
+    local pending,total,spent,attempted=nil,0,0,{}
+    local enabled=false
+    local storageError=false
+    local history={}
+    local ui=Instance.new("Frame",panel)
+    ui.Name="AutoBuyPanel";ui.Visible=false;ui.BackgroundColor3=Color.BG
+    ui.BorderSizePixel=0;ui.ZIndex=30
+    ui.Position=UDim2.new(.008,0,.076,0);ui.Size=UDim2.new(.984,0,.906,0)
+    state.AutoBuyPanel=ui
+    local function L(txt,x,y,w,h,size,bold)
+        local v=label(ui,txt,x,y,w,h,size,bold);v.ZIndex=31;return v
+    end
+    local function B(txt,x,y,w,h,cb,tint)
+        local v=button(ui,txt,x,y,w,h,cb,tint);v.ZIndex=31;return v
+    end
+    local function F(txt,x,y,w,h)
+        local v=field(ui,"",x,y,w,h,tostring(txt));v.ZIndex=31;return v
+    end
+    local status=L("OFF | Chọn rule rồi START",.025,.79,.95,.055,14,true)
+    local logLabel=L("",.025,.85,.95,.12,12,false)
+    logLabel.TextWrapped=true
+    local summary=L("",.025,.735,.95,.05,15,true)
+    local controls={}
+    local startBtn
+    local function reportAuto(msg)
+        status.Text=msg
+        print("[STALL_AUTO_BUY] "..msg)
+    end
+    local function logPurchase(msg)
+        history[#history+1]=msg
+        while #history>3 do table.remove(history,1) end
+        logLabel.Text=table.concat(history,"\n")
+    end
+    local function save()
+        if type(writefile)~="function" then return false end
+        local ok=pcall(function()
+            writefile(path,HttpService:JSONEncode({UserId=LocalPlayer.UserId,Rules=rules,
+                Pending=pending,Total=total,Spent=spent}))
+        end)
+        return ok
+    end
+    if type(readfile)=="function" and type(isfile)=="function" then
+        local ok,err=pcall(function()
+            if not isfile(path) then return end
+            local saved=HttpService:JSONDecode(readfile(path))
+            assert(type(saved)=="table" and saved.UserId==LocalPlayer.UserId,"account mismatch")
+            for i,rule in ipairs(rules) do
+                local old=type(saved.Rules)=="table" and saved.Rules[i]
+                if type(old)=="table" then
+                    rule.On=old.On==true
+                    rule.Quantity=intRange(old.Quantity,0,100000) or 3
+                    rule.Bought=intRange(old.Bought,0,1000000000) or 0
+                    rule.Criteria=intRange(old.Criteria,1,4) or 3
+                    rule.MaxPrice=intRange(old.MaxPrice,0,1000000000) or 900
+                end
+            end
+            total=intRange(saved.Total,0,1000000000) or 0
+            spent=intRange(saved.Spent,0,100000000000000) or 0
+            if type(saved.Pending)=="table" then
+                local p=saved.Pending
+                assert(type(p.Before)=="table" and type(p.Id)=="string" and type(p.Stats)=="string"
+                    and intRange(p.Price,1,1000000000) and intRange(p.Balance,0,1000000000)
+                    and type(p.Hits)=="table" and type(p.Key)=="string","bad receipt")
+                for _,i in ipairs(p.Hits) do assert(intRange(i,1,6),"bad rule") end
+                pending=p;attempted[p.Key]=true
+            end
+        end)
+        if not ok then storageError=true;reportAuto("CONFIG ERROR: "..tostring(err)) end
+    end
+    local function refresh()
+        for i,c in ipairs(controls) do
+            local r=rules[i]
+            c.Tick.Text=r.On and "✓ ON" or "OFF"
+            c.Tick.BackgroundColor3=r.On and Color.Green or Color.Blue
+            c.Value.Text=tostring(i<=3 and r.Quantity or r.Criteria)
+            if i<=3 then c.Last.Text=tostring(r.Bought).."/"..r.Quantity
+            else c.Last.Text=tostring(r.MaxPrice) end
+        end
+        summary.Text="ĐÃ MUA "..total.." | ĐÃ CHI "..spent.." Shards"
+            ..(pending and " | RECEIPT PENDING" or "")
+        if startBtn then
+            startBtn.Text=enabled and "STOP AUTO BUY" or "START AUTO BUY"
+            startBtn.BackgroundColor3=enabled and Color.Red or Color.Green
+        end
+    end
+    local function stop(msg)
+        enabled=false;refresh()
+        if msg then reportAuto(msg) end
+    end
+    state.AutoBuyStop=function()stop("OFF | Đã dừng AUTO BUY")end
+    local function edit(i,k,v)
+        if enabled or state.AutoBuyWorking or pending then refresh();return end
+        local old=rules[i][k];rules[i][k]=v
+        if not save() then rules[i][k]=old;reportAuto("Không lưu được config") end
+        refresh()
+    end
+    L("AUTO BUY SCROLL",.025,.008,.55,.055,19,true)
+    B("BUY / ĐÓNG",.82,.008,.15,.055,function()ui.Visible=false end)
+    L("LOẠI 1 — MYTHIC / MIN PRICE",.025,.075,.95,.048,16,true).TextColor3=Color3.fromRGB(255,93,100)
+    L("ON",.025,.125,.10,.04,12,true)
+    L("SCROLL",.15,.125,.40,.04,12,true)
+    L("SỐ LƯỢNG",.56,.125,.23,.04,12,true)
+    L("ĐÃ MUA",.82,.125,.15,.04,12,true)
+    L("LOẠI 2 — MYTHIC / 4 DPS STATS",.025,.385,.95,.046,16,true).TextColor3=Color3.fromRGB(255,93,100)
+    L("Attack Bonus | Skill DMG | Crit Rate | Crit DMG (không tính CDR)",.025,.43,.95,.04,12,true)
+    L("ON",.025,.475,.10,.04,12,true)
+    L("SCROLL",.15,.475,.40,.04,12,true)
+    L("TIÊU CHÍ (1–4)",.56,.475,.23,.04,12,true)
+    L("MAX GIÁ",.82,.475,.15,.04,12,true)
+    for i,r in ipairs(rules) do
+        local j=i
+        local y=i<=3 and (.17+(i-1)*.068) or (.52+(i-4)*.068)
+        local k=i<=3 and "Quantity" or "Criteria"
+        local lo,hi=i<=3 and 0 or 1,i<=3 and 100000 or 4
+        local tick=B("OFF",.025,y,.10,.055,function()edit(j,"On",not r.On)end)
+        L(r.Name,.15,y,.39,.055,15,true)
+        B("−",.56,y,.045,.055,function()edit(j,k,math.max(lo,r[k]-1))end)
+        local value=F(r[k],.611,y,.102,.055)
+        B("+",.72,y,.045,.055,function()edit(j,k,math.min(hi,r[k]+1))end)
+        value.FocusLost:Connect(function()edit(j,k,intRange(value.Text,lo,hi) or r[k])end)
+        local last
+        if i<=3 then last=L("0/3",.82,y,.15,.055,15,true)
+        else
+            last=F(r.MaxPrice,.80,y,.17,.055)
+            last.FocusLost:Connect(function()edit(j,"MaxPrice",intRange(last.Text,0,1000000000) or r.MaxPrice)end)
+        end
+        controls[i]={Tick=tick,Value=value,Last=last}
+    end
+    local function activeRules()
+        for i,r in ipairs(rules) do
+            if r.On and ((i<=3 and r.Bought<r.Quantity) or (i>3 and r.MaxPrice>0)) then return true end
+        end
+        return false
+    end
+    startBtn=B("START AUTO BUY",.55,.008,.25,.055,function()
+        if enabled then stop("OFF | Dừng sau giao dịch đang chờ");return end
+        if storageError or pending or state.AutoBuyWorking then reportAuto("Chưa thể START: kiểm tra RECEIPT/CONFIG");return end
+        if not marketPlace() or not activeRules() then reportAuto("Cần Market Place và rule còn hiệu lực");return end
+        if not save() then reportAuto("Không lưu được journal; không mua");return end
+        enabled=true;refresh();reportAuto("ON | Đang quét")
+    end,Color.Green)
+    -- Reset counts only while OFF. An uncertain request requires separate
+    -- explicit acknowledgement, never clears merely by pressing START.
+    local resetUntil=0
+    B("RESET ĐÃ MUA",.67,.735,.15,.05,function()
+        if enabled or pending or state.AutoBuyWorking then return end
+        if os.clock()>resetUntil then resetUntil=os.clock()+8;reportAuto("Bấm RESET lần nữa trong 8s");return end
+        resetUntil=0
+        local old,totalOld,spentOld={},total,spent
+        for i,r in ipairs(rules) do old[i]=r.Bought;r.Bought=0 end
+        total=0;spent=0
+        if not save() then for i,r in ipairs(rules) do r.Bought=old[i] end;total=totalOld;spent=spentOld end
+        refresh()
+    end)
+    local ackUntil=0
+    B("ACK RECEIPT",.83,.735,.14,.05,function()
+        if enabled or not pending or state.AutoBuyWorking then return end
+        if os.clock()>ackUntil then ackUntil=os.clock()+8;reportAuto("Chỉ ACK nếu đã kiểm tra và xác nhận KHÔNG mua. Bấm lại trong 8s");return end
+        ackUntil=0
+        local old=pending
+        pending=nil
+        if not save() then pending=old;reportAuto("ACK SAVE ERROR");return end
+        refresh();reportAuto("ACK: đã xác nhận thủ công không mua; không cộng lượt")
+    end,Color.Red)
+    button(panel,"AUTO BUY",.302,.017,.133,.055,function()
+        ui.Visible=not ui.Visible
+        if ui.Visible then sale.Visible=false;clone.Visible=false;refresh() end
+    end,Color.Green)
+    local function balance()
+        local ok,n=pcall(function()
+            return require(RS.Framework).Modules.CurrencyUtil:GetCount(LocalPlayer,"Gem")
+        end)
+        return ok and intRange(n,0,1000000000) or nil
+    end
+    local function owned()
+        local ok,raw=pcall(function()return ScrollUtil:GetAllOwned(LocalPlayer)end)
+        if not ok or type(raw)~="table" then return nil end
+        local out={}
+        for uuid,item in pairs(raw) do
+            if type(item)~="table" or not validScrollUUID(uuid) or item.UUID~=uuid
+                or type(item.Id)~="string" then return nil end
+            local attrs=parseStats(item)
+            out[uuid]={Id=item.Id,Stats=table.concat(attrs,"|")}
+        end
+        return out
+    end
+    local function match(r)
+        local def=type(ScrollDefinitions)=="table" and ScrollDefinitions[r.Id]
+        if not def then pcall(function()def=ScrollUtil:GetDef(r.Id)end) end
+        local nativeName=scrollName(r.Id,{})
+        local info=index["Scroll\0"..r.Id]
+        return AutoBuy.Match(r,rules,LocalPlayer.UserId,def,info and intRange(info.MinPrice,1,1000000000),nativeName)
+    end
+    local function waitFor(check,secs,requireEnabled)
+        local deadline=os.clock()+secs
+        repeat
+            if not state.Alive or not marketPlace() or (requireEnabled and not enabled) then return nil end
+            local v=check();if v then return v end
+            task.wait(.12)
+        until os.clock()>=deadline
+    end
+    local function verifyReceipt()
+        if not pending then return false end
+        local current=owned()
+        local uuid=AutoBuy.Receipt(pending.Before,current,pending.Id,pending.Stats,pending.Price,pending.Balance,balance())
+        if not uuid then return false end
+        local old=pending
+        local oldCounts={}
+        for _,i in ipairs(old.Hits or {}) do
+            if i<=3 then oldCounts[i]=rules[i].Bought;rules[i].Bought=rules[i].Bought+1 end
+        end
+        total=total+1;spent=spent+old.Price;pending=nil
+        if not save() then
+            pending=old;total=total-1;spent=spent-old.Price
+            for i,v in pairs(oldCounts) do rules[i].Bought=v end
+            return false
+        end
+        refresh();logPurchase("MUA OK | "..old.Name.." | "..old.Price.." | "..old.Owner)
+        return true
+    end
+    local nextScan,nextDeep=0,0
+    local retryAfter={}
+    local deepRequested=false
+    local function tick()
+        if not enabled or state.AutoBuyWorking or state.Busy or state.SaleBusy or saleBusy
+            or state.PurchaseBusy or state.PendingPurchase then return end
+        if not marketPlace() then stop("OFF | Rời Market");return end
+        if not activeRules() then stop("DONE | Đủ số lượng Loại 1");return end
+        if pending then stop("RECEIPT chưa xác minh");return end
+        if os.clock()<nextScan then return end
+        nextScan=os.clock()+3
+        deepRequested=false
+        state.AutoBuyWorking=true;state.Busy=true;state.PurchaseBusy=true;state.Cancel=false
+        local ok,err=xpcall(function()
+            local seq=state.RefreshCount
+            BoothRE:FireServer("RequestBoothShows")
+            if not waitFor(function()return state.RefreshCount>seq and state.SnapshotReceived end,6,true) then return end
+            local money=balance()
+            if money==nil then stop("OFF | Không đọc được Shards");return end
+            local candidates={}
+            for _,r in ipairs(allRows()) do
+                local key=tostring(r.OwnerUserId).."|"..tostring(r.ListingId)
+                if not attempted[key] and os.clock()>=(retryAfter[key] or 0) and r.Price and r.Price<=money and match(r) then
+                    candidates[#candidates+1]=r
+                end
+            end
+            table.sort(candidates,function(a,b)
+                if a.Price~=b.Price then return a.Price<b.Price end
+                return tostring(a.ListingId)<tostring(b.ListingId)
+            end)
+            local r=candidates[1]
+            if not r then deepRequested=true;reportAuto("ON | Chờ Scroll hợp lệ / đủ Shards");return end
+            local slotId=r.Slot
+            local key=tostring(r.OwnerUserId).."|"..r.ListingId
+            state.ResponseSlot=nil;state.Full[slotId]=nil;state.FullAt[slotId]=nil
+            local mark=os.clock()
+            BoothRE:FireServer("InteractStall",slotId)
+            local detail=waitFor(function()
+                return state.ResponseSlot==slotId and (state.FullAt[slotId] or 0)>=mark and state.Full[slotId]
+            end,6,true)
+            if not detail then retryAfter[key]=os.clock()+10;return end
+            local live=matchingDetail(r)
+            local hits=live and match(live)
+            if not hits or state.Full[slotId]~=detail or positiveUserId(state.Stalls[slotId])~=r.OwnerUserId then
+                retryAfter[key]=os.clock()+10
+                return
+            end
+            local before=owned()
+            local funds=balance()
+            if not before or not funds then stop("OFF | Không đọc được túi Scroll/Shards");return end
+            if funds<live.Price or not enabled or state.Cancel or not marketPlace() then return end
+            if state.Full[slotId]~=detail or not match(live) then return end
+            pending={Before=before,Id=live.Id,Stats=table.concat(live.Stats,"|"),Price=live.Price,
+                Balance=funds,Hits=hits,Name=live.Name,Owner=live.Owner,Key=key}
+            if not save() then pending=nil;stop("OFF | Không lưu được journal");return end
+            attempted[key]=true
+            BoothRE:FireServer("Purchase",live.OwnerUserId,live.ListingId)
+            state.PurchasesSent=state.PurchasesSent+1
+            state.Full[slotId]=nil;state.FullAt[slotId]=nil;state.RowCache=nil
+            reportAuto("Đang xác minh "..live.Name.." | "..live.Price)
+            if not waitFor(verifyReceipt,12,false) then stop("OFF | Purchase chưa xác minh, kiểm tra túi/ACK");return end
+            reportAuto("ON | Đã xác nhận mua")
+        end,debug.traceback)
+        state.AutoBuyWorking=false;state.Busy=false;state.PurchaseBusy=false;state.Dirty=true
+        if not ok then stop("OFF | "..tostring(err):sub(1,150)) end
+        if enabled and not pending and deepRequested and os.clock()>=nextDeep then
+            nextDeep=os.clock()+45
+            -- Existing deep scan is read-only. Only when idle, to discover
+            -- full listings omitted from the summaries.
+            deepScan()
+        end
+    end
+    state.AutoBuyTick=tick
+    refresh()
+    if pending then reportAuto("OFF | RECEIPT PENDING — kiểm tra túi / ACK") end
+    task.spawn(function()
+        while state.Alive do
+            task.wait(.5)
+            if state.Alive then
+                if pending and not storageError and marketPlace() and not state.AutoBuyWorking and not state.Busy and not state.PurchaseBusy and not state.SaleBusy then
+                    pcall(verifyReceipt)
+                end
+                if enabled then tick() end
+            end
+        end
+    end)
+end)()
+-- STALL_V64_AUTOBUY_UI_END
 
 -- STALL-F7-UNIFIED-001 START: single button + F7 in the existing Stall UI.
 -- Uses the shared BoothRE/BoothShows/StallView parser; no floating DEV overlay,
@@ -2895,6 +3290,7 @@ local function stallBackLobby()
         say("B LOBBY gửi lỗi: "..tostring(err))
         return false
     end
+    if state.AutoBuyStop then state.AutoBuyStop() end
     state.PendingPurchase=nil -- no pending second-step purchase after leaving
     say("B LOBBY: đã gửi TeleportWorld Lobby. Chờ game xác nhận chuyển map.")
     print("[STALL_B_LOBBY] SENT; server transition not verified")
@@ -2944,6 +3340,7 @@ state.Conn[#state.Conn+1]=Input.InputBegan:Connect(function(key,handled)
     end
 end)
 function state.Stop()
+    if state.AutoBuyStop then state.AutoBuyStop() end
     state.Alive=false;state.Cancel=true;state.PendingPurchase=nil
     saleStop=true
     if state.NoRender then state.SetNoRender(false) end
@@ -2974,7 +3371,7 @@ task.spawn(function()
                 local ok,err=pcall(refreshScrollSale,true)
                 if not ok then warn("[SCROLL_MARKET] resize error: "..tostring(err)) end
             end
-            if state.Dirty and panel.Visible and not sale.Visible and not clone.Visible and os.clock()-state.LastRender>=.9 then
+            if state.Dirty and panel.Visible and not sale.Visible and not clone.Visible and not (state.AutoBuyPanel and state.AutoBuyPanel.Visible) and os.clock()-state.LastRender>=.9 then
                 local ok,err=pcall(render)
                 if not ok then warn("[SCROLL_MARKET] UI error: "..tostring(err)) end
             end
