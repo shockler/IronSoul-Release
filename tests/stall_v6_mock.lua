@@ -321,11 +321,11 @@ do
                 return items,0
             end
             return {
-            {UUID="ui-a",Name="A",Premium=1,GoodSum=10,Rarity=6,Min=10,Max=30,
+            {UUID="ui-a",Id="Scroll_Gun_2",Name="A",Premium=1,GoodSum=10,Rarity=6,Min=10,Max=30,
              Attrs={"Skill CDR +10%","Health Bonus +1%","Move Speed +1%","Dash CDR +1%"}},
-            {UUID="ui-b",Name="B",Premium=0,GoodSum=0,Rarity=5,Min=10,Max=30,Attrs={}}
+            {UUID="ui-b",Id="Scroll_Ranger_2",Name="B",Premium=0,GoodSum=0,Rarity=5,Min=10,Max=30,Attrs={}}
         },0 end,
-        rarityStyle=function(id)return "R"..id,"rarity"..id end,
+        rarityStyle=function(id)return "R"..id,id==6 and {R=1,G=90/255,B=100/255} or {R=1,G=200/255,B=70/255} end,
         goodStatText=function(t)return t:find("Skill CDR",1,true)~=nil end,
         saleMsg=function()end,writeSaleHeader=function()end,
         task={spawn=function(fn)fn()end},
@@ -339,6 +339,7 @@ do
     end
     e.field=function(parent,placeholder,x,y,w,h,text)return node("TextBox",parent,text)end
     e.label=function(parent,text)return node("TextLabel",parent,text)end
+    loadIn(section("-- STALL_V65_CLASS_COLOR_BEGIN","-- STALL_V65_CLASS_COLOR_END"),e)
     local refresh=loadIn(section("local updateBulkButtons","-- STALL_V61_RESIZE_BEGIN")
         .."\nreturn refreshScrollSale",e)
     refresh()
@@ -348,7 +349,8 @@ do
         "narrow viewport fits full width without horizontal canvas")
     local cells=children[1]:GetChildren()
     assert(#cells==10,"nine logical columns with input and button in last column")
-    assert(cells[1].TextColor3=="rarity6" and cells[1].Text:find("1/5",1,true))
+    assert(cells[1].RichText and cells[1].TextColor3=="text")
+    assert(cells[1].Text=='<font color="#65DDF5">A</font>\n<font color="#FF5A64">R6</font> · 1/5', "SELL independent class and rarity colors")
     for i=1,5 do assert(cells[i].Font=="GothamBold")end
     assert(cells[2].TextColor3=="95,255,135" and cells[3].TextColor3=="205,210,220")
     assert(cells[6].Text=="10" and cells[7].Text=="15" and cells[8].Text=="20")
@@ -443,4 +445,30 @@ do
     assert(not auto.Receipt(before,after,r.Id,"a",900,2000,1100),"ambiguous UUID")
     assert(not auto.Receipt(before,after,r.Id,"b",900,2000,1100),"wrong attrs")
     print("PASS V6.4 AUTO BUY: six exact rules, quota, native min, 4-stat score, overlap, purchase receipt")
+end
+
+-- V6.5 shared production formatter, BUY/SELL use identical class colors.
+do
+    local e={state={},rarityStyle=function(id)
+        return id==6 and "Mythic" or "Legendary",id==6 and {R=1,G=90/255,B=100/255} or {R=1,G=200/255,B=70/255}
+    end}
+    loadIn(section("-- STALL_V65_CLASS_COLOR_BEGIN","-- STALL_V65_CLASS_COLOR_END"),e)
+    local h=e.state.ScrollClassHex
+    local fmt=e.state.ScrollNameRichText
+    assert(h("Scroll_Gun_2")=="65DDF5")
+    assert(h("Scroll_Ranger_3")=="86E68F")
+    assert(h("Scroll_Monk_1")=="FFB16A")
+    assert(h("Scroll_Magic_2")=="C7A2FF")
+    assert(h("Scroll_Sword_3")=="DEE7F2")
+    assert(h("Scroll_Sickle_3")==h("Scroll_Scythe_3") and h("Scroll_Sickle_3")=="E78AC9")
+    assert(h("Scroll_Unrecognized_9")=="DEE7F2" and h(nil)=="DEE7F2")
+    local a=fmt({Id="Scroll_Gun_2",Name="Gun <b>&",Rarity=6},"#34 · ",1)
+    assert(a=='<font color="#65DDF5">Gun &lt;b&gt;&amp;</font>\n#34 · <font color="#FF5A64">Mythic</font> · 1/5')
+    local b=fmt({Id="Scroll_Gun_2",Name="Gravity",Rarity=5},"",2)
+    assert(b=='<font color="#65DDF5">Gravity</font>\n<font color="#FFC846">Legendary</font> · 2/5')
+    local c=fmt({Id="Scroll_Monk_1",Name="Rage",Rarity=6},"",3)
+    assert(c=='<font color="#FFB16A">Rage</font>\n<font color="#FF5A64">Mythic</font> · 3/5')
+    assert(source:find('nameCell.Text=state.ScrollNameRichText(r,"#"..r.Slot.." · ",r.Matched)',1,true))
+    assert(source:find('nameCell.Text=state.ScrollNameRichText(record,"",record.Premium or "?")',1,true))
+    print("PASS V6.5 class colors: native rarity, safe RichText, shared BUY/SELL, no extra cells")
 end

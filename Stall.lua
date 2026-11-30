@@ -1,4 +1,4 @@
--- IRON SOUL DUNGEON | STALL MARKET v6.4 | AUTO BUY + nine-column scanner + Ore listing UI + TP + reversible low-FX
+-- IRON SOUL DUNGEON | STALL MARKET v6.5 | class colors + AUTO BUY + nine-column scanner + Ore listing UI + TP + reversible low-FX
 -- Source evidence: BoothController:GetAllStalls(), BoothRE:RequestBoothShows,
 -- BoothRE events BoothShows/BoothShowUpdate/StallView/StallRefresh.
 -- SCAN/DEEP SCAN remain read-only. Manual BUY requires two steps.
@@ -297,6 +297,37 @@ local function rarityStyle(id)
     local name=info and tostring(info.Name) or "Chưa rõ"
     return name,color
 end
+-- STALL_V65_CLASS_COLOR_BEGIN
+do
+    -- Class identity comes from the resource ID, not the seller's display name.
+    -- Keep the native rarity color independent. RichText uses the existing cell,
+    -- so BUY pagination and SELL virtualization do not mount extra objects.
+    local palette={
+        gun="65DDF5",ranger="86E68F",bow="86E68F",
+        monk="FFB16A",magic="C7A2FF",sword="DEE7F2",
+        sickle="E78AC9",scythe="E78AC9",
+        heavy="E9CC7E",hammer="E9CC7E",
+        katana="FF9CC2",staff="95BAFF",scepter="95BAFF"
+    }
+    local function escapeText(value)
+        return (tostring(value or ""):gsub("&","&amp;"):gsub("<","&lt;"):gsub(">","&gt;"))
+    end
+    local function colorHex(c)
+        return string.format("%02X%02X%02X",
+            math.floor(c.R*255+.5),math.floor(c.G*255+.5),math.floor(c.B*255+.5))
+    end
+    function state.ScrollClassHex(id)
+        local class=type(id)=="string" and id:lower():match("^scroll_([^_]+)_%d+$")
+        return palette[class] or "DEE7F2"
+    end
+    function state.ScrollNameRichText(record,prefix,score)
+        local rarity,color=rarityStyle(record.Rarity)
+        return '<font color="#'..state.ScrollClassHex(record.Id)..'">'..escapeText(record.Name)
+            ..'</font>\n'..escapeText(prefix)..'<font color="#'..colorHex(color)..'">'
+            ..escapeText(rarity)..'</font> · '..escapeText(score)..'/5'
+    end
+end
+-- STALL_V65_CLASS_COLOR_END
 local function goodStatText(text)
     for _,name in ipairs({"Attack Bonus","Skill Damage","Crit Rate","Crit Damage","Skill CDR"}) do
         if text:sub(1,#name+1)==name.." " then return true end
@@ -1072,7 +1103,7 @@ end
 local search=field(panel,"Tên Scroll / Skill / chỉ số / người bán",.014,.092,.37,.050,"")
 local minPrice=field(panel,"Min $",.392,.092,.14,.050,"")
 local maxPrice=field(panel,"Max $",.541,.092,.14,.050,"")
-label(panel,"STALL MARKET v6.4",.014,.018,.28,.058,15,true)
+label(panel,"STALL MARKET v6.5",.014,.018,.28,.058,15,true)
 button(panel,"H ẨN",.825,.017,.081,.055,function()panel.Visible=false end)
 button(panel,"X",.915,.017,.070,.055,function() state.Stop() end,Color.Red)
 local list=Instance.new("ScrollingFrame",panel)
@@ -1449,8 +1480,9 @@ local function render()
         local r=filtered[idx]
         display=display+1
         local row=base(display,38,display%2==0 and Color.Panel or Color.BG)
-        cell(row,r.Name.."\n#"..r.Slot.." · "..rarityStyle(r.Rarity).." · "..r.Matched.."/5",
-            0,widths[1],11,true,select(2,rarityStyle(r.Rarity)))
+        local nameCell=cell(row,"",0,widths[1],11,true)
+        nameCell.RichText=true
+        nameCell.Text=state.ScrollNameRichText(r,"#"..r.Slot.." · ",r.Matched)
         cell(row,r.Owner,widths[1],widths[2],11,true)
         local x=widths[1]+widths[2]
         for i=1,4 do
@@ -2342,9 +2374,9 @@ refreshScrollSale=function(useCache)
             row.BackgroundColor3=Color.Field;row.BorderSizePixel=0
             row.Size=UDim2.new(1,-10,0,40);row.LayoutOrder=visible;row.ZIndex=22
             row.Position=UDim2.fromOffset(0,(visible-1)*45)
-            local rarity,color=rarityStyle(record.Rarity)
-            cell(row,record.Name.."\n"..rarity.." · "..tostring(record.Premium or "?").."/5",
-                0,widths[1],color)
+            local nameCell=cell(row,"",0,widths[1])
+            nameCell.RichText=true
+            nameCell.Text=state.ScrollNameRichText(record,"",record.Premium or "?")
             for k=1,4 do
                 local stat=record.Attrs[k] or "?"
                 cell(row,stat,offsets[k+1],widths[k+1],goodStatText(stat)
