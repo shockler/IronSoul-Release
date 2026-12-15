@@ -24367,6 +24367,94 @@ end)()
     local race2Button=compactButton(spinTab,"RACE ROLL — SLOT 2",function()
         rollRace("2","1")
     end,Color3.fromRGB(59,98,146))
+    ;(function()
+        local stopRarity=6
+        local autoSlot=nil
+        local autoBtns={}
+        local rarityBtn
+        local function rarityLabel(r)
+            if r==7 then return "DỪNG KHI: RARITY 7 (Secret)"
+            elseif r==6 then return "DỪNG KHI: >= RARITY 6 (Mythic+)"
+            else return "DỪNG KHI: >= RARITY 5 (Legend+)" end
+        end
+        local function refreshAutoBtns()
+            if rarityBtn and rarityBtn.Parent then rarityBtn.Text=rarityLabel(stopRarity) end
+            for k,b in pairs(autoBtns) do
+                if b and b.Parent then
+                    local on=(autoSlot==k)
+                    b.Text=(on and "[ON] " or "[OFF] ").."AUTO RACE — SLOT "..(k=="Free_1" and "1" or "2")
+                end
+            end
+        end
+        local function readRaceState(arg)
+            local okCfg,resRace=pcall(function() return require(ReplicatedStorage.Configs.ResRace) end)
+            assert(okCfg and type(resRace)=="table","Không đọc được ResRace")
+            local data=DataUtil:GetPlayerData(LocalPlayer)
+            local rd=data and data.Race
+            assert(type(rd)=="table" and type(rd.Slots)=="table","Chưa đồng bộ dữ liệu Race")
+            local curId=tostring(rd.Slots[arg] or "")
+            local info=resRace[curId]
+            local rar=(type(info)=="table" and tonumber(info.Rarity)) or 0
+            local locked=(type(rd.SlotsLock)=="table" and rd.SlotsLock[arg]==true)
+            local spins=tonumber(rd.Spins) or 0
+            return curId,rar,locked,spins
+        end
+        local function startAutoRace(slotNum,arg)
+            if autoSlot==arg then
+                autoSlot=nil
+                refreshAutoBtns()
+                utilLabel.Text="Auto Race Slot "..slotNum..": ĐÃ DỪNG"
+                return
+            end
+            autoSlot=arg
+            refreshAutoBtns()
+            task.spawn(function()
+                local rolled=0
+                while Runtime.Alive and autoSlot==arg do
+                    local ok,curId,rar,locked,spins=pcall(readRaceState,arg)
+                    if not ok then
+                        utilLabel.Text="Auto Race lỗi: "..tostring(curId)
+                        autoSlot=nil; refreshAutoBtns(); return
+                    end
+                    if locked then
+                        utilLabel.Text="DỪNG: Slot "..slotNum.." ("..curId..") đang LOCK!"
+                        StatusLbl.Text=utilLabel.Text
+                        autoSlot=nil; refreshAutoBtns(); return
+                    end
+                    if rar>=stopRarity then
+                        utilLabel.Text=string.format("TRÚNG! Slot %s: %s (Rarity %d) — AUTO OFF",slotNum,curId,rar)
+                        StatusLbl.Text=utilLabel.Text
+                        Runtime.Log("AUTO_RACE_HIT slot="..slotNum.." race="..curId.." rarity="..rar.." rolled="..rolled)
+                        autoSlot=nil; refreshAutoBtns(); return
+                    end
+                    if spins<=0 then
+                        utilLabel.Text=string.format("HẾT SPINS! Slot %s: %s (Rarity %d) — AUTO OFF",slotNum,curId,rar)
+                        StatusLbl.Text=utilLabel.Text
+                        autoSlot=nil; refreshAutoBtns(); return
+                    end
+                    local okR,errR=pcall(rollRace,slotNum,arg)
+                    if not okR then
+                        utilLabel.Text="Auto Race dừng (lỗi gửi): "..tostring(errR)
+                        autoSlot=nil; refreshAutoBtns(); return
+                    end
+                    rolled=rolled+1
+                    utilLabel.Text=string.format("Auto Race Slot %s: %s (R%d) | Spins:%d | #%d",slotNum,curId,rar,spins-1,rolled)
+                    task.wait(1.15)
+                end
+                refreshAutoBtns()
+            end)
+        end
+        rarityBtn=compactButton(spinTab,rarityLabel(stopRarity),function()
+            stopRarity=(stopRarity==6 and 7) or (stopRarity==7 and 5) or 6
+            refreshAutoBtns()
+        end,Color3.fromRGB(92,72,118))
+        autoBtns["Free_1"]=compactButton(spinTab,"[OFF] AUTO RACE — SLOT 1",function()
+            startAutoRace("1","Free_1")
+        end,Color3.fromRGB(45,105,82))
+        autoBtns["1"]=compactButton(spinTab,"[OFF] AUTO RACE — SLOT 2",function()
+            startAutoRace("2","1")
+        end,Color3.fromRGB(45,86,118))
+    end)()
     -- Config is historically a shared file. Hotkeys have a DIFFERENT per-user file.
     local hotkeyPath=ConfigFolder.."/spin_hotkeys_U"..tostring(LocalPlayer.UserId)..".json"
     local hotkeys={Slot1="",Slot2=""}
