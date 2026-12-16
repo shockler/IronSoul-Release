@@ -24606,13 +24606,14 @@ end)()
     -- Persist explicit choices per UserId; only observed completion clears that pool.
     -- No per-spin acknowledgement requirement; replication lag can allow extra spins.
     ;(function()
-        addSectionHeader("XMAS WHEEL (BOW / SCYTHE)")
+        addSectionHeader("XMAS WHEEL (BOW / SCYTHE / SCROLL)")
         local spinCount=compactTextBox(spinTab,"Số lần quay Xmas Wheel","1")
         local spinInfo=compactLabel(spinTab,
             "Manual: 1–999 lượt | Auto: bật từng Pool, đủ 3/3 tự OFF. Tự lưu.",48)
         local pools={
             {Name="BOW (Starlit Wish)",Id="XmaxPool_Bow",Tint=Color3.fromRGB(165,68,78)},
-            {Name="SCYTHE (Winter Edge)",Id="XmaxPool_Sickle",Tint=Color3.fromRGB(51,125,115)}
+            {Name="SCYTHE (Winter Edge)",Id="XmaxPool_Sickle",Tint=Color3.fromRGB(51,125,115)},
+            {Name="SCROLL (Giftbreaker)",Id="XmaxPool_Scroll",Tint=Color3.fromRGB(95,78,155)}
         }
         local running=false
         local stopRequested=false
@@ -24846,7 +24847,7 @@ end)()
             assert(n and n==n and n%1==0 and n>=1 and n<=999,
                 "Xmas Wheel: số lần quay phải là số nguyên 1–999")
             -- Validate the known selected pool; cannot send arbitrary pool IDs.
-            assert(pool.Id=="XmaxPool_Bow" or pool.Id=="XmaxPool_Sickle",
+            assert(pool.Id=="XmaxPool_Bow" or pool.Id=="XmaxPool_Sickle" or pool.Id=="XmaxPool_Scroll",
                 "Xmas Wheel: pool không hợp lệ")
             local remote=resolveRemote()
             requested,sent=n,0
