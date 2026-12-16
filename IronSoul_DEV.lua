@@ -1270,6 +1270,7 @@ local Config = {
     CombatTestSkill3 = true, -- native extra weapon slot on Ninja Katana
     CombatTestSkillU = true,
     CombatTestSkillG = true,
+    SkipGiftbreakerG = false,
 	AutoEndlessDeathLobby = true,
 	AutoSkills = true,
 	AutoPatrol = true,
@@ -1809,6 +1810,7 @@ Config.FastStageEnabled=(Config.FastStageEnabled==true)
 Config.FastM1Legacy=(Config.FastM1Legacy==true) -- no migration: all existing accounts remain OFF
 Config.DualRotationEnabled=(Config.DualRotationEnabled==true)
 Config.DualWeaponEnabled=(Config.DualWeaponEnabled==true and not Config.DualRotationEnabled)
+Config.SkipGiftbreakerG=(Config.SkipGiftbreakerG==true)
 Config.HoldLeftMouse=(Config.HoldLeftMouse==true) -- safe OFF for prior saved account configs
 Config.UndergroundModeEnabled=(Config.UndergroundModeEnabled==true)
 if Config.CombatMode=="KATANA" then
@@ -9343,7 +9345,15 @@ local combatTestKeys={
 }
 function Runtime.CombatTestAllows(slot)
     local key=combatTestKeys[slot]
-    return key==nil or Config[key]~=false
+    if key~=nil and Config[key]==false then return false end
+    if slot=="SkillAW" and Config.SkipGiftbreakerG==true then
+        local eq=LocalPlayer:FindFirstChild("PlayerEquippedWeapon")
+        local aw=eq and eq:GetAttribute("SkillAW")
+        if aw=="ScrollSkill_ChristmasGiftTransform" then return false end
+        local c=Runtime.SkillProfileCache and Runtime.SkillProfileCache.SkillAW
+        if c and c.Profile and c.Profile.Id=="ScrollSkill_ChristmasGiftTransform" then return false end
+    end
+    return true
 end
 -- COMBAT_DAMAGE_TEST_GATES_END
 -- ASTRAL_G_020_BEGIN: both surface and Underground Astral share the
@@ -26366,7 +26376,7 @@ local function initBuildRankingUI(right,Context)
     local RS=game:GetService("ReplicatedStorage")
     local slots={"Weapon","Helmet","Breastplate"}
     local file=Context.ConfigFolder.."/custom_build_ranking_v2_U"..tostring(P.UserId)..".json"
-    local keys={"AutoCombatPresetEnabled","CombatMode","GingirMode","GingirPosition","MeleePosition","StellaPosition","AstralPosition","RangePosition","KatanaPosition","KatanaCancelAnimation","KatanaFastPhases","GunM1Strategy","GungnirM1Strategy","FastStageEnabled","FastM1Legacy","HoldLeftMouse","DualWeaponEnabled","DualRotationEnabled","FastSkillPhases","AstralRushQ","AstralRushE","AstralRushR","AstralRushG","AutoCombatHalloweenAstral","SkillDirectionOverrides","SkillDescentOverrides","FastCastDPS","NoFearRaycastEnabled","AstralSkillPriority","AstralFastQ","AstralRFastTest","AstralRastarM1Projectiles","AstralOrbitCombat","AstralOrbitRadius","AstralOrbitPullSeconds","AstralOrbitBurstSeconds","ScepterCombat","ScepterCombatMode","HalloweenMode","CombatRemoteEco","ScepterGInterval","ScepterS5Interval","DynamicHoldMultiHit","Aim3DDown","ScepterGBypassClientCooldown","FlyDynamicSkills","FlyHorizontalQ","FlyHorizontalE","FlyHorizontalR","FlyHorizontalG","FlyHotkeys","FlyCastDistance","FlyCastHold","SmartTargetLock","SmartDodge","BowCombat","AutoM1","AutoSkills","AutoAttackTeleport","HoverCombat","HoverHeight","UndergroundHover","UndergroundModeEnabled","UndergroundDepth","CombatTestM1","CombatTestSkill1","CombatTestSkill2","CombatTestSkill3","CombatTestSkillU","CombatTestSkillG","UndergroundAirborneHover"}
+    local keys={"AutoCombatPresetEnabled","CombatMode","GingirMode","GingirPosition","MeleePosition","StellaPosition","AstralPosition","RangePosition","KatanaPosition","KatanaCancelAnimation","KatanaFastPhases","GunM1Strategy","GungnirM1Strategy","FastStageEnabled","FastM1Legacy","HoldLeftMouse","DualWeaponEnabled","DualRotationEnabled","FastSkillPhases","AstralRushQ","AstralRushE","AstralRushR","AstralRushG","AutoCombatHalloweenAstral","SkillDirectionOverrides","SkillDescentOverrides","FastCastDPS","NoFearRaycastEnabled","AstralSkillPriority","AstralFastQ","AstralRFastTest","AstralRastarM1Projectiles","AstralOrbitCombat","AstralOrbitRadius","AstralOrbitPullSeconds","AstralOrbitBurstSeconds","ScepterCombat","ScepterCombatMode","HalloweenMode","CombatRemoteEco","ScepterGInterval","ScepterS5Interval","DynamicHoldMultiHit","Aim3DDown","ScepterGBypassClientCooldown","FlyDynamicSkills","FlyHorizontalQ","FlyHorizontalE","FlyHorizontalR","FlyHorizontalG","FlyHotkeys","FlyCastDistance","FlyCastHold","SmartTargetLock","SmartDodge","BowCombat","AutoM1","AutoSkills","AutoAttackTeleport","HoverCombat","HoverHeight","UndergroundHover","UndergroundModeEnabled","UndergroundDepth","CombatTestM1","CombatTestSkill1","CombatTestSkill2","CombatTestSkill3","CombatTestSkillU","CombatTestSkillG","SkipGiftbreakerG","UndergroundAirborneHover"}
     local farmKeys={"SelectedWorld","SelectedDiff","EndlessMode","EndlessExitFloor","AutoCreateRole","RunEndAction","AutoFarm","AutoStartDungeon"}
     local function copy(x)
         if type(x)~="table" then return x end
@@ -28862,10 +28872,35 @@ function Runtime.InitAutoCombatUI()
             b.Size=UDim2.new(.95,0,0,39)
             buttons[#buttons+1]={Key=key,Label=row.Label,Button=b}
         end
+        local skipGiftBtn
+        local function refreshSkipGift()
+            local on=Config.SkipGiftbreakerG==true
+            if skipGiftBtn and skipGiftBtn.Parent then
+                skipGiftBtn.Text=(on and "[ON] " or "[OFF] ").."SKIP GIFTBREAKER G"
+                skipGiftBtn.BackgroundColor3=on and Color3.fromRGB(33,127,93) or Color3.fromRGB(54,64,83)
+            end
+        end
+        skipGiftBtn=compactButton(left,"[OFF] SKIP GIFTBREAKER G",function()
+            local old=Config.SkipGiftbreakerG==true
+            Config.SkipGiftbreakerG=not old
+            local ok,saved=pcall(saveConfig)
+            if not ok or saved==false then
+                Config.SkipGiftbreakerG=old
+                Runtime.Log("SKIP_GIFTBREAKER_SAVE_FAILED")
+            end
+            refreshSkipGift()
+            Runtime.Log("SkipGiftbreakerG "..tostring(Config.SkipGiftbreakerG))
+        end,Color3.fromRGB(54,64,83))
+        skipGiftBtn.Name="SkipGiftbreakerGToggle"
+        skipGiftBtn.Parent=advanced
+        skipGiftBtn.LayoutOrder=8
+        skipGiftBtn.Size=UDim2.new(.95,0,0,39)
         refreshDual()
+        refreshSkipGift()
         Runtime.ToggleRefresh=Runtime.ToggleRefresh or {}
         Runtime.ToggleRefresh.DualWeaponEnabled=refreshDual
         Runtime.ToggleRefresh.DualRotationEnabled=refreshDual
+        Runtime.ToggleRefresh.SkipGiftbreakerG=refreshSkipGift
     end
     -- DUAL_ROTATION_UI_END
     cancelKatanaBtn=compactButton(left,"[OFF] CANCEL ANIMATION KATANA",function()
