@@ -9381,17 +9381,38 @@ local function skillResolverWarning(slot,reason)
         Runtime.Log("SKILL_RESOLVE_SKIP "..tostring(slot).." "..tostring(reason))
     end
 end
+function Runtime.IsTransformed()
+    local c=LocalPlayer.Character
+    local tid=c and c:GetAttribute("TransformId")
+    if type(tid)=="string" and tid~="" then return true,tid end
+    local eq=LocalPlayer:FindFirstChild("PlayerEquippedWeapon")
+    local rep=eq and eq:GetAttribute("BaseAttackReplace")
+    if type(rep)=="string" and rep~="" then return true,rep end
+    return false,nil
+end
 function Runtime.ResolveSkillProfile(slot,force)
     if not skillResolverSlots[slot] then return nil end
     local cache=Runtime.SkillProfileCache[slot]
     local now=os.clock()
-    if not force and cache and now-cache.At<.40 then return cache.Profile end
+    local eq=LocalPlayer:FindFirstChild("PlayerEquippedWeapon")
+    local rep=(slot=="BaseAttack" and eq) and eq:GetAttribute("BaseAttackReplace") or nil
+    if type(rep)~="string" or rep=="" then rep=nil end
+    if not force and cache and now-cache.At<.40 and (slot~="BaseAttack" or cache.ReplaceId==rep) then return cache.Profile end
     local ok,profile,reason=pcall(function()
         local util=Runtime.NightWeaponUtil or Framework.Modules.WeaponUtil
         if not util then return nil,"WeaponUtil unavailable" end
         local w=util:GetEquippedWeaponId(LocalPlayer)
         if not w then return nil,"no equipped weapon" end
-        local skillId=util:GetWeaponSkillId(LocalPlayer,w,slot)
+        local skillId=nil
+        if slot=="BaseAttack" and rep then
+            skillId=rep
+        else
+            skillId=util:GetWeaponSkillId(LocalPlayer,w,slot)
+            if (type(skillId)~="string" or skillId=="") and eq then
+                local attrId=eq:GetAttribute(slot)
+                if type(attrId)=="string" and attrId~="" then skillId=attrId end
+            end
+        end
         if type(skillId)~="string" or skillId=="" then
             return nil,"no equipped skill in slot"
         end
@@ -9432,7 +9453,8 @@ function Runtime.ResolveSkillProfile(slot,force)
         if #stages==0 then return nil,"no configured phases in "..skillId end
         return {Id=skillId,WeaponId=w,Slot=slot,Stages=stages,
             Phases=phaseNumbers,StageIds=stageIds,Count=#stages,
-            CD=tonumber(def.CD),Charge=tonumber(def.Charge)}
+            CD=tonumber(def.CD),Charge=tonumber(def.Charge),
+            IsTransform=(slot=="BaseAttack" and rep~=nil)}
     end)
     if not ok then reason="WeaponUtil lookup error: "..tostring(profile); profile=nil end
     if profile==nil then skillResolverWarning(slot,reason or "unknown") end
@@ -9441,7 +9463,7 @@ function Runtime.ResolveSkillProfile(slot,force)
         Runtime.SkillProfileChanges=Runtime.SkillProfileChanges+1
         Runtime.Log("SKILL_CHANGED "..slot.." "..cache.Profile.Id.." -> "..profile.Id.." ("..profile.Count.." phases)")
     end
-    Runtime.SkillProfileCache[slot]={At=now,Profile=profile,Reason=reason}
+    Runtime.SkillProfileCache[slot]={At=now,Profile=profile,Reason=reason,ReplaceId=rep}
     return profile
 end
 function Runtime.SkillCastPhases(slot)
@@ -10225,6 +10247,7 @@ function Runtime.DualRotationAdvance(index)
 end
 local function nextReadyQER(now,targetRoot)
     if Runtime.DualSwitchPending then return nil end
+    if Runtime.IsTransformed and Runtime.IsTransformed() then return nil end
     if not Config.AutoSkills or not targetRoot or not targetRoot.Parent then return nil end
     local bestSlot,bestIndex,bestSince,bestTie
     local horizontalHazard=nil -- lazy: avoid warning scan for non-horizontal slots
@@ -10584,6 +10607,19 @@ local function gungnirM1Hold(stageIndex)
     local nominalHold=math.clamp(math.max(lastHit,nominal,active)+.025,.15,3)
     return math.max(.09,nominalHold*(Config.FastStageEnabled and .60 or 1))
 end
+local function transformM1Hold(stageIndex)
+    local p=Runtime.ResolveSkillProfile("BaseAttack")
+    local stage=p and p.Stages and p.Stages[stageIndex]
+    if not stage then return .25 end
+    local hits=math.max(1,math.floor(tonumber(stage.DamageTimes) or 1))
+    local hitTime=tonumber(stage.HitTime) or 0
+    local lastHit=hitTime+(hits-1)*math.max(0,tonumber(stage.DamageStep) or 0)
+    local nominal=tonumber(stage.Time) or tonumber(stage.ActEndTime) or .35
+    local baseHold=lastHit>0 and (lastHit+.05) or math.min(nominal,.40)
+    local scaled=Config.FastStageEnabled and math.max(lastHit+.02,baseHold*.70) or baseHold
+    return math.clamp(scaled,.12,1.5)
+end
+Runtime.TransformM1NextAt=0
 Runtime.ScepterS5Sent=0
 Runtime.ScepterS5LastEndAt=0
 Runtime.ScepterS5Open=false
@@ -10591,8 +10627,12 @@ Runtime.ScepterS5WarnAt=0
 function Runtime.ResolveCurrentM1()
     local cache=Runtime.M1Spec
     local now=os.clock()
-    if now-cache.CheckedAt<0.8 then return cache.Count,cache.BaseId end
+    local eq=LocalPlayer:FindFirstChild("PlayerEquippedWeapon")
+    local rep=eq and eq:GetAttribute("BaseAttackReplace")
+    if type(rep)~="string" or rep=="" then rep=nil end
+    if now-cache.CheckedAt<0.8 and cache.ReplaceId==rep then return cache.Count,cache.BaseId end
     cache.CheckedAt=now
+    cache.ReplaceId=rep
     local ok,weaponId,baseId,count=pcall(function()
         local p=Runtime.ResolveSkillProfile("BaseAttack")
         if not p then return nil,nil,0 end
@@ -10603,6 +10643,7 @@ function Runtime.ResolveCurrentM1()
         m1Stage=1
         Runtime.MeleeComboClosedAt=0
         Runtime.GungnirM1NextAt=0
+        Runtime.TransformM1NextAt=0
         Runtime.GungnirM1EndEpoch=(Runtime.GungnirM1EndEpoch or 0)+1
         Runtime.GungnirM1AppliedStrategy=nil
         Runtime.GungnirM1Open=false
@@ -10663,11 +10704,12 @@ function Runtime.TryMeleeM1(myRoot,now)
         Runtime.CloseScepterS5()
         return false
     end
+    local transformed=Runtime.IsTransformed and Runtime.IsTransformed()
     local count,baseId=Runtime.ResolveCurrentM1()
     if count<1 then return false end
     -- RANGE/ASTRAL: yield M1 while a ready Q/E/R wants the next cast window.
     -- MELEE: M1 at ~0.10s between requests, skills still run independently.
-    if (Runtime.ActiveCombatMode=="RANGE" or Runtime.ActiveCombatMode=="ASTRAL"
+    if not transformed and (Runtime.ActiveCombatMode=="RANGE" or Runtime.ActiveCombatMode=="ASTRAL"
         or Runtime.ActiveCombatMode=="KATANA")
         and Runtime.QERHasPriority and Runtime.QERHasPriority(now) then
         Runtime.CloseScepterS5()
@@ -10675,11 +10717,11 @@ function Runtime.TryMeleeM1(myRoot,now)
     end
     -- Astral Rastar: Q/E/R/G get every ready window. M1 uses the projectile
     -- worker only in leftover windows; generic Staff M1 lacks BulletShoot.
-    if baseId=="Staff_Rastar_Atk" and Runtime.IsAstralRastar() then
+    if not transformed and baseId=="Staff_Rastar_Atk" and Runtime.IsAstralRastar() then
         if not Config.AstralRastarM1Projectiles then return false end
         return Runtime.StartRastarM1(myRoot,now)
     end
-    local scepter=Config.ScepterCombat and not Runtime.NightEquippedBow()
+    local scepter=Config.ScepterCombat and not Runtime.NightEquippedBow() and not transformed
     if scepter then
         if baseId~="Staff_Atk2" or count<5 then
             Runtime.CloseScepterS5()
@@ -10715,10 +10757,11 @@ function Runtime.TryMeleeM1(myRoot,now)
         lastM1Time=now
     else
         Runtime.CloseScepterS5()
+        if transformed and now<(Runtime.TransformM1NextAt or 0) then return false end
         if now-lastM1Time<Runtime.FastStageSeconds(
             (Runtime.ActiveCombatMode=="MELEE" and .10 or .08),.035)
             or now<Runtime.MeleeComboClosedAt then return false end
-        local gungnir=baseId=="Heavy_Gungnir_Atk" and count==5
+        local gungnir=not transformed and baseId=="Heavy_Gungnir_Atk" and count==5
         local legacy=Config.FastM1Legacy==true
         -- Old 4.9.50f sends the next stage at its .10/.08 request cadence
         -- without waiting Gungnir's late hit-window safety hold. Opt-in only.
@@ -10765,10 +10808,11 @@ function Runtime.TryMeleeM1(myRoot,now)
         -- Experiment: S3 circular sweep, then S5 overhead AOE slam.
         -- Skipping 1/2/4 is NOT yet proven acceptable to the server.
         local stage=(gungnir and strategy=="S3_S5")
-            and (m1Stage==5 and 5 or 3) or m1Stage
+            and (m1Stage==5 and 5 or 3) or math.clamp(m1Stage,1,count)
         local gungnirHold=(gungnir and not legacy) and gungnirM1Hold(stage) or nil
+        local trHold=transformed and transformM1Hold(stage) or nil
         local ok,err=pcall(function() PlayerActionRE:FireServer("SkillAction","BaseAttack",stage) end)
-        if ok and Runtime.ActiveCombatMode=="KATANA" then
+        if ok and not transformed and Runtime.ActiveCombatMode=="KATANA" then
             local profile=Runtime.ResolveSkillProfile("BaseAttack")
             if profile and profile.Id=="NinjaKatana_Atk_R" then
                 Runtime.CancelKatanaAnimationStage("BaseAttack",profile,stage)
@@ -10791,12 +10835,13 @@ function Runtime.TryMeleeM1(myRoot,now)
         end
         if gungnir then Runtime.GungnirM1Open=true end
         if gungnirHold then Runtime.GungnirM1NextAt=now+gungnirHold end
+        if trHold then Runtime.TransformM1NextAt=now+trHold end
         if stage==count then
-            local endDelay=gungnirHold or Runtime.FastStageSeconds(.06,.03)
+            local endDelay=trHold or gungnirHold or Runtime.FastStageSeconds(.06,.03)
             -- Exact old 4.9.50f closes the combo gate .075s after the
             -- last stage (End is still sent .06s after the last stage).
             -- DEV OFF keeps its existing End+recovery hold unchanged.
-            Runtime.MeleeComboClosedAt=legacy
+            Runtime.MeleeComboClosedAt=(legacy and not trHold)
                 and (now+Runtime.FastStageSeconds(.075,.04))
                 or (now+endDelay+Runtime.FastStageSeconds(.075,.04))
             local char=LocalPlayer.Character
@@ -11466,6 +11511,29 @@ do
             return
         end
         if continuing and temporaryPause() then return end
+        local transformed=Runtime.IsTransformed and Runtime.IsTransformed()
+        if transformed then
+            if not state.WasTransformed or Runtime.DualSwitchPending or Runtime.DualM1Paused or state.Phase~="IDLE" then
+                state.WasTransformed=true
+                state.Phase="IDLE"
+                state.M1Ended=nil
+                state.M1Cancelled=nil
+                Runtime.DualSwitchPending=false
+                Runtime.DualM1Paused=false
+                Runtime.SkillProfileCache.BaseAttack=nil
+                resetLocalM1()
+                if Runtime.HoldLeftMouseStatus then Runtime.HoldLeftMouseStatus.LastAttemptAt=-1000 end
+                Runtime.Log("DUAL_TRANSFORM_HOLD M1 active until transform ends")
+            end
+            return
+        elseif state.WasTransformed then
+            state.WasTransformed=false
+            Runtime.SkillProfileCache.BaseAttack=nil
+            resetLocalM1()
+            Runtime.DualRotationCursor=1
+            state.RetryAt=now
+            Runtime.Log("DUAL_TRANSFORM_END resuming Dual Rotation")
+        end
         if now<state.PollAt then return end
         state.PollAt=now+((Runtime.DualSwitchPending or Runtime.DualM1Paused) and .02 or .08)
         local util,slot,active,other,toolUUID=equipped()
@@ -11635,7 +11703,9 @@ task.spawn(function()
                         or Runtime.ActiveCombatMode=="KATANA")
                         and Runtime.QERHasPriority and Runtime.QERHasPriority(now)
                     if not waitForSkill then
-                        if Runtime.NightEquippedBow() and Config.BowCombat then
+                        if Runtime.IsTransformed and Runtime.IsTransformed() then
+                            Runtime.TryMeleeM1(root,now)
+                        elseif Runtime.NightEquippedBow() and Config.BowCombat then
                             Runtime.NightStartBowStage(root)
                         elseif Runtime.IsStellaGunMode and Runtime.IsStellaGunMode() then
                             Runtime.TryGunM1(root,now)
