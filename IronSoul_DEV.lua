@@ -1211,6 +1211,7 @@ local Config = {
     AstralPosition = "HOVER", -- UI Astral Rastar position: native ASTRAL / ASTRAL_UG
     RangePosition = "HOVER", -- UI Range position: Hover +20 / existing shared Underground
     KatanaPosition = "HOVER", -- separate Ninja Katana Hover +20 or Underground
+    UniversalPosition = "UNDERGROUND", -- Universal Auto Combat default position (-2 UG, auto Siege Hover)
     KatanaCancelAnimation = false, -- explicit opt-in; ONLY matched Ninja animations
     KatanaFastPhases = true, -- opt-in per weapon: skip animation tails, not late hit windows
     GunM1Strategy = "S2_ONLY", -- Stella M1: S2_ONLY (safe default) / FULL_COMBO S1-S4 (opt-in button)
@@ -1807,7 +1808,7 @@ Config.AutoCombatPresetEnabled=(Config.AutoCombatPresetEnabled~=false)
 if Config.CombatMode~="RANGE" and Config.CombatMode~="MELEE"
     and Config.CombatMode~="ASTRAL" and Config.CombatMode~="ASTRAL_UG"
     and Config.CombatMode~="GUN" and Config.CombatMode~="GUN_UG"
-    and Config.CombatMode~="KATANA" then
+    and Config.CombatMode~="KATANA" and Config.CombatMode~="UNIVERSAL" then
     Config.CombatMode="RANGE" -- retired Clone Mode cannot be restored
 end
 -- Preserve only the TWO verified Stella UI choices. Old S2_FAST/S1/S3
@@ -1822,13 +1823,14 @@ if Config.GungnirM1Strategy~="S3_S5" and Config.GungnirM1Strategy~="FULL" then
     Config.GungnirM1Strategy="FULL"
 end
 Config.GingirMode=(Config.GingirMode==true)
-if Config.CombatMode~="MELEE" then Config.GingirMode=false end
+if Config.CombatMode~="MELEE" and Config.CombatMode~="UNIVERSAL" then Config.GingirMode=false end
 Config.GingirPosition=(Config.GingirPosition=="UNDERGROUND") and "UNDERGROUND" or "HOVER"
 Config.MeleePosition=(Config.MeleePosition=="UNDERGROUND") and "UNDERGROUND" or "HOVER"
 Config.StellaPosition=(Config.StellaPosition=="UNDERGROUND") and "UNDERGROUND" or "HOVER"
 Config.AstralPosition=(Config.AstralPosition=="UNDERGROUND") and "UNDERGROUND" or "HOVER"
 Config.RangePosition=(Config.RangePosition=="UNDERGROUND") and "UNDERGROUND" or "HOVER"
 Config.KatanaPosition=(Config.KatanaPosition=="UNDERGROUND") and "UNDERGROUND" or "HOVER"
+Config.UniversalPosition=(Config.UniversalPosition=="HOVER") and "HOVER" or "UNDERGROUND"
 Config.KatanaCancelAnimation=(Config.KatanaCancelAnimation==true)
 Config.KatanaFastPhases=(Config.KatanaFastPhases~=false)
 if Config.CombatMode=="GUN_UG" then Config.StellaPosition="UNDERGROUND" end
@@ -1852,11 +1854,13 @@ Config.HoldLeftMouse=(Config.HoldLeftMouse==true) -- safe OFF for prior saved ac
 Config.UndergroundModeEnabled=(Config.UndergroundModeEnabled==true)
 if Config.CombatMode=="KATANA" then
     Config.UndergroundModeEnabled=(Config.KatanaPosition=="UNDERGROUND")
+elseif Config.CombatMode=="UNIVERSAL" then
+    Config.UndergroundModeEnabled=(Config.UniversalPosition=="UNDERGROUND")
 end
 if Config.CombatMode=="RANGE" and Config.UndergroundModeEnabled then
     Config.RangePosition="UNDERGROUND" -- migration from pre-Astral UI Range toggle
 end
-if Config.GingirMode then
+if Config.GingirMode and Config.CombatMode=="MELEE" then
     Config.UndergroundModeEnabled=(Config.GingirPosition=="UNDERGROUND")
 end
 -- ASTRAL_UG is exclusive. The secondary Underground toggle belongs only
@@ -1867,7 +1871,7 @@ if Config.CombatMode=="ASTRAL" or Config.CombatMode=="ASTRAL_UG"
 end
 Config.UndergroundHover=(Config.AutoCombatPresetEnabled and
     (Config.CombatMode=="ASTRAL_UG" or Config.CombatMode=="GUN_UG" or
-        ((Config.CombatMode=="RANGE" or Config.CombatMode=="MELEE" or Config.CombatMode=="KATANA")
+        ((Config.CombatMode=="RANGE" or Config.CombatMode=="MELEE" or Config.CombatMode=="KATANA" or Config.CombatMode=="UNIVERSAL")
             and Config.UndergroundModeEnabled)))
 -- One-time migration from the retired global Fast Phase setting.
 -- Do not force Rush ON merely because the user selects Astral Mode again.
@@ -9479,7 +9483,7 @@ end
 Runtime.AstralGNextAt=0
 function Runtime.IsAstralG020Mode()
     return Runtime.ActiveCombatMode=="ASTRAL" and Runtime.IsAstralRastar()
-        and (Config.CombatMode=="ASTRAL" or Config.CombatMode=="ASTRAL_UG")
+        and (Config.CombatMode=="ASTRAL" or Config.CombatMode=="ASTRAL_UG" or Config.CombatMode=="UNIVERSAL")
 end
 function Runtime.AstralGCanStart(now)
     return not Runtime.IsAstralG020Mode()
@@ -26877,7 +26881,7 @@ local function initBuildRankingUI(right,Context)
     local RS=game:GetService("ReplicatedStorage")
     local slots={"Weapon","Helmet","Breastplate"}
     local file=Context.ConfigFolder.."/custom_build_ranking_v2_U"..tostring(P.UserId)..".json"
-    local keys={"AutoCombatPresetEnabled","CombatMode","GingirMode","GingirPosition","MeleePosition","StellaPosition","AstralPosition","RangePosition","KatanaPosition","KatanaCancelAnimation","KatanaFastPhases","GunM1Strategy","GungnirM1Strategy","FastStageEnabled","FastM1Legacy","HoldLeftMouse","DualWeaponEnabled","DualRotationEnabled","FastSkillPhases","AstralRushQ","AstralRushE","AstralRushR","AstralRushG","AutoCombatHalloweenAstral","SkillDirectionOverrides","SkillDescentOverrides","FastCastDPS","NoFearRaycastEnabled","AstralSkillPriority","AstralFastQ","AstralRFastTest","AstralRastarM1Projectiles","AstralOrbitCombat","AstralOrbitRadius","AstralOrbitPullSeconds","AstralOrbitBurstSeconds","ScepterCombat","ScepterCombatMode","HalloweenMode","CombatRemoteEco","ScepterGInterval","ScepterS5Interval","DynamicHoldMultiHit","Aim3DDown","ScepterGBypassClientCooldown","FlyDynamicSkills","FlyHorizontalQ","FlyHorizontalE","FlyHorizontalR","FlyHorizontalG","FlyHotkeys","FlyCastDistance","FlyCastHold","SmartTargetLock","SmartDodge","BowCombat","AutoM1","AutoSkills","AutoAttackTeleport","HoverCombat","HoverHeight","UndergroundHover","UndergroundModeEnabled","UndergroundDepth","CombatTestM1","CombatTestSkill1","CombatTestSkill2","CombatTestSkill3","CombatTestSkillU","CombatTestSkillG","SkipGiftbreakerG","UndergroundAirborneHover"}
+    local keys={"AutoCombatPresetEnabled","CombatMode","GingirMode","GingirPosition","MeleePosition","StellaPosition","AstralPosition","RangePosition","KatanaPosition","UniversalPosition","KatanaCancelAnimation","KatanaFastPhases","GunM1Strategy","GungnirM1Strategy","FastStageEnabled","FastM1Legacy","HoldLeftMouse","DualWeaponEnabled","DualRotationEnabled","FastSkillPhases","AstralRushQ","AstralRushE","AstralRushR","AstralRushG","AutoCombatHalloweenAstral","SkillDirectionOverrides","SkillDescentOverrides","FastCastDPS","NoFearRaycastEnabled","AstralSkillPriority","AstralFastQ","AstralRFastTest","AstralRastarM1Projectiles","AstralOrbitCombat","AstralOrbitRadius","AstralOrbitPullSeconds","AstralOrbitBurstSeconds","ScepterCombat","ScepterCombatMode","HalloweenMode","CombatRemoteEco","ScepterGInterval","ScepterS5Interval","DynamicHoldMultiHit","Aim3DDown","ScepterGBypassClientCooldown","FlyDynamicSkills","FlyHorizontalQ","FlyHorizontalE","FlyHorizontalR","FlyHorizontalG","FlyHotkeys","FlyCastDistance","FlyCastHold","SmartTargetLock","SmartDodge","BowCombat","AutoM1","AutoSkills","AutoAttackTeleport","HoverCombat","HoverHeight","UndergroundHover","UndergroundModeEnabled","UndergroundDepth","CombatTestM1","CombatTestSkill1","CombatTestSkill2","CombatTestSkill3","CombatTestSkillU","CombatTestSkillG","SkipGiftbreakerG","UndergroundAirborneHover"}
     local farmKeys={"SelectedWorld","SelectedDiff","EndlessMode","EndlessExitFloor","AutoCreateRole","RunEndAction","AutoFarm","AutoStartDungeon"}
     local function copy(x)
         if type(x)~="table" then return x end
@@ -28263,12 +28267,25 @@ function Runtime.InitAutoCombatUI()
     local astralPositionButtons,rangePositionButtons={},{}
     local katanaPositionButtons={}
     local katanaPositionHeading
+    local universalPositionButtons={}
+    local universalPositionHeading
     local meleePositionHeading,stellaPositionHeading
     local astralPositionHeading,rangePositionHeading
     local lastWeaponSignature=nil
     local activeClass=nil
     local classLabels={KATANA="NINJA KATANA",ASTRAL="ASTRAL RASTAR",STAFF_S5="STAFF S5 + LASER",
         BOW="BOW",GUN="GUN / STELLA",STAFF="STAFF KHÁC",GENERIC="MELEE / VŨ KHÍ THƯỜNG"}
+    local function resolveUniversalEngine(cls,slots)
+        if cls=="KATANA" then return "KATANA",false end
+        if cls=="ASTRAL" then return "ASTRAL",false end
+        if cls=="GUN" then return "GUN",false end
+        if cls=="BOW" or cls=="STAFF_S5" or cls=="STAFF" then return "RANGE",false end
+        local isGungnir=slots and slots.BaseAttack
+            and slots.BaseAttack.Id=="Heavy_Gungnir_Atk"
+            and slots.BaseAttack.Count==5
+        if isGungnir then return "MELEE",true end
+        return "MELEE",false
+    end
     local function scan()
         local slots={}
         local ids={}
@@ -28314,20 +28331,29 @@ function Runtime.InitAutoCombatUI()
             " V:"..n("Skill3").." R:"..n("SkillU")..
             " G:"..n("SkillAW").." | M1:"..n("BaseAttack")
     end
-    local function apply(cls,why)
+    local function apply(cls,why,slots)
         if not Config.AutoCombatPresetEnabled then return end
         -- UNIVERSAL_COMBAT_MODE: user-selected movement preset is authoritative.
         -- Native weapon-specific M1/animation hooks retain their own ID checks.
         local selectedMode=Config.CombatMode
-        local mode=selectedMode=="ASTRAL_UG" and "ASTRAL"
-            or selectedMode=="GUN_UG" and "GUN" or selectedMode
+        local isUniversal=(selectedMode=="UNIVERSAL")
+        local mode
+        if isUniversal then
+            local uMode,uGingir=resolveUniversalEngine(cls,slots)
+            mode=uMode
+            Config.GingirMode=uGingir
+            Config.UndergroundModeEnabled=(Config.UniversalPosition=="UNDERGROUND")
+        else
+            mode=selectedMode=="ASTRAL_UG" and "ASTRAL"
+                or selectedMode=="GUN_UG" and "GUN" or selectedMode
+        end
         local wasUnderground=Config.UndergroundHover==true
         -- Underground is a movement owner, not a replacement attack rotation.
         -- UG is a shared movement owner; Gun/Astral have exclusive presets.
         Config.UndergroundHover=Config.AutoCombatPresetEnabled and
             not Runtime.SiegeUGSafetyActive and
             ((selectedMode=="ASTRAL_UG" or selectedMode=="GUN_UG") or
-                ((selectedMode=="RANGE" or selectedMode=="MELEE" or selectedMode=="KATANA")
+                ((selectedMode=="RANGE" or selectedMode=="MELEE" or selectedMode=="KATANA" or selectedMode=="UNIVERSAL")
                     and Config.UndergroundModeEnabled==true))
         if wasUnderground and not Config.UndergroundHover and Runtime.ExitUnderground then
             Runtime.ExitUnderground("combat mode changed",false)
@@ -28376,7 +28402,7 @@ function Runtime.InitAutoCombatUI()
         -- Genuine +20 hover for Gingir, Stella, Range and Astral.
         -- Regular Melee stays +12 unless its own policy is changed.
         -- Siege's separate safety owner keeps its fixed +12.
-        Config.HoverHeight=(mode=="MELEE" and Config.GingirMode~=true)
+        Config.HoverHeight=(not isUniversal and mode=="MELEE" and Config.GingirMode~=true)
             and 12 or 20
         if not special then Runtime.HalloweenDodgePosition=nil end
         activeClass=cls
@@ -28386,7 +28412,7 @@ function Runtime.InitAutoCombatUI()
             "AutoAttackTeleport","HalloweenMode","SmartDodge","UndergroundHover"}) do
             if Runtime.ToggleRefresh[key] then pcall(Runtime.ToggleRefresh[key]) end
         end
-        Runtime.Log("AUTO_COMBAT_PROFILE "..cls.." MODE="..mode..(special and " HALLOWEEN_SAFE_LATERAL" or " NORMAL")..
+        Runtime.Log("AUTO_COMBAT_PROFILE "..cls.." MODE="..(isUniversal and ("UNIVERSAL/"..mode) or mode)..(special and " HALLOWEEN_SAFE_LATERAL" or " NORMAL")..
             " cause="..tostring(why))
     end
     local directionButtons={}
@@ -28455,7 +28481,7 @@ function Runtime.InitAutoCombatUI()
             (Config.CombatMode=="ASTRAL_UG" or Config.CombatMode=="GUN_UG" or
                 (Config.UndergroundModeEnabled and
                     (Config.CombatMode=="RANGE" or Config.CombatMode=="MELEE"
-                        or Config.CombatMode=="KATANA")))
+                        or Config.CombatMode=="KATANA" or Config.CombatMode=="UNIVERSAL")))
     end
     local function rejectUndergroundSectionToggle()
         if not undergroundSelected() then return false end
@@ -28536,6 +28562,7 @@ function Runtime.InitAutoCombatUI()
     local gingirMovementHeading,gingirM1Heading
     local function refreshButtons(cls,slots)
         local on=Config.AutoCombatPresetEnabled
+        local universalMode=on and Config.CombatMode=="UNIVERSAL"
         local gingirMode=on and Config.CombatMode=="MELEE"
             and Config.GingirMode==true
         local stellaMode=on and
@@ -28546,6 +28573,15 @@ function Runtime.InitAutoCombatUI()
         local katanaMode=on and Config.CombatMode=="KATANA"
         local regularMelee=on and Config.CombatMode=="MELEE"
             and Config.GingirMode~=true
+        if universalPositionHeading then
+            universalPositionHeading.Visible=universalMode
+            for key,btn in pairs(universalPositionButtons) do
+                btn.Visible=universalMode
+                local active=(key=="UNDERGROUND")==(Config.UniversalPosition=="UNDERGROUND")
+                btn.Text=(active and "[ON] " or "[OFF] ")..(key=="HOVER" and "HOVER +20" or "UNDERGROUND -"..tostring(Config.UndergroundDepth))
+                btn.BackgroundColor3=active and Color3.fromRGB(34,135,78) or Color3.fromRGB(54,64,83)
+            end
+        end
         if katanaPositionHeading then
             katanaPositionHeading.Visible=katanaMode
             for key,btn in pairs(katanaPositionButtons) do
@@ -28646,36 +28682,43 @@ function Runtime.InitAutoCombatUI()
         end
         local compactRows=Runtime.CompactCombatGroupRows
         if compactRows then
+            if compactRows.Universal then compactRows.Universal.Visible=universalMode end
             compactRows.Melee.Visible=regularMelee
             compactRows.Stella.Visible=stellaMode
             compactRows.Astral.Visible=astralMode
             compactRows.Range.Visible=rangeMode
             compactRows.Katana.Visible=katanaMode
             compactRows.GingirPosition.Visible=gingirMode
-            compactRows.GingirM1.Visible=gingirEquipped and gingirMode or false
+            compactRows.GingirM1.Visible=gingirEquipped and (gingirMode or universalMode) or false
         end
         for mode,btn in pairs(combatModeButtons) do
             local selected=on and
-                ((mode=="GINGIR" and gingirMode)
+                ((mode=="UNIVERSAL" and universalMode)
+                or (mode=="GINGIR" and gingirMode)
                 or (mode=="STELLA" and stellaMode)
                 or (mode=="ASTRAL" and astralMode)
                 or (mode=="MELEE" and regularMelee)
                 or (mode=="RANGE" and rangeMode)
                 or (mode=="KATANA" and katanaMode))
-            btn.Text=(selected and "[ON] " or "[OFF] ")
-                ..(mode=="GINGIR" and "GINGIR"
-                    or mode=="STELLA" and "STELLA MODE"
-                    or mode=="ASTRAL" and "ASTRAL"
-                    or mode=="KATANA" and "KATANA"
-                    or mode=="MELEE" and "MELEE"
-                    or "RANGE")
+            if mode=="UNIVERSAL" then
+                local eng=tostring(Runtime.ActiveCombatMode or "AUTO")
+                btn.Text=(selected and ("[ON] UNIVERSAL AUTO · "..eng) or "[OFF] UNIVERSAL AUTO (DUAL / ALL)")
+            else
+                btn.Text=(selected and "[ON] " or "[OFF] ")
+                    ..(mode=="GINGIR" and "GINGIR"
+                        or mode=="STELLA" and "STELLA MODE"
+                        or mode=="ASTRAL" and "ASTRAL"
+                        or mode=="KATANA" and "KATANA"
+                        or mode=="MELEE" and "MELEE"
+                        or "RANGE")
+            end
             if selected and Runtime.SiegeUGSafetyActive then
                 -- The Siege guard intentionally overrides the effective
                 -- underfloor movement but never edits the saved mode.
                 -- Keep this warning visible after the 4-mode GUI rewrite.
                 btn.Text=btn.Text.."  |  SIEGE: UG TẠM OFF — HOVER +12"
             end
-            btn.BackgroundColor3=selected and Color3.fromRGB(34,135,78)
+            btn.BackgroundColor3=selected and (mode=="UNIVERSAL" and Color3.fromRGB(24,148,118) or Color3.fromRGB(34,135,78))
                 or Color3.fromRGB(54,64,83)
         end
         if noFearBtn then
@@ -28717,10 +28760,26 @@ function Runtime.InitAutoCombatUI()
         if not Runtime.Alive then return end
         local cls,sig,slots=scan()
         if Config.AutoCombatPresetEnabled and cls then
+            local isUniversal=(Config.CombatMode=="UNIVERSAL")
             if force or cls~=activeClass or
-                ((Config.CombatMode=="GUN" or Config.CombatMode=="GUN_UG")
+                ((isUniversal or Config.CombatMode=="GUN" or Config.CombatMode=="GUN_UG")
                     and sig~=lastWeaponSignature) then
-                if not force and (Config.DualWeaponEnabled or Config.DualRotationEnabled) and activeClass~=nil then
+                if not force and isUniversal and activeClass~=nil then
+                    -- UNIVERSAL AUTO: seamlessly switch per-weapon combat engine on every swap
+                    -- without disturbing Underground/Hover positioning.
+                    local uMode,uGingir=resolveUniversalEngine(cls,slots)
+                    Runtime.ActiveCombatMode=uMode
+                    Runtime.AutoCombatClass=cls
+                    Config.GingirMode=uGingir
+                    Config.ScepterCombat=(cls=="STAFF_S5")
+                    Config.BowCombat=(cls=="BOW")
+                    Config.AstralSkillPriority=(cls=="ASTRAL")
+                    Config.AstralRastarM1Projectiles=(cls=="ASTRAL")
+                    Config.Aim3DDown=(uMode=="GUN")
+                    Config.HoverHeight=20
+                    activeClass=cls
+                    Runtime.Log("UNIVERSAL_SWAP "..tostring(cls).." -> "..tostring(uMode)..(uGingir and "/GINGIR" or ""))
+                elseif not force and (Config.DualWeaponEnabled or Config.DualRotationEnabled) and activeClass~=nil then
                     -- Preserve saved combat tuning while the active weapon rotates.
                     local mode=Runtime.ActiveCombatMode
                     Config.ScepterCombat=(cls=="STAFF_S5" and mode=="RANGE")
@@ -28730,7 +28789,7 @@ function Runtime.InitAutoCombatUI()
                     activeClass=cls
                     Runtime.AutoCombatClass=cls
                 else
-                    apply(cls,force and "USER_BUTTON" or "WEAPON_CHANGED")
+                    apply(cls,force and "USER_BUTTON" or "WEAPON_CHANGED",slots)
                 end
             end
         end
@@ -28764,8 +28823,60 @@ function Runtime.InitAutoCombatUI()
     end,Color3.fromRGB(34,135,78))
     mainBtn.Size=UDim2.new(.94,0,0,49)
     mainBtn.Visible=false -- replaced by explicit Combat Mode buttons
-    -- Five mutually exclusive Combat profiles. Astral reuses the existing
-    -- native ASTRAL / ASTRAL_UG skill engine and Rastar identification.
+    do
+        local uBtn=compactButton(left,"[OFF] UNIVERSAL AUTO (DUAL / ALL)",function()
+            local underfloor=(Config.UniversalPosition=="UNDERGROUND")
+            Config.CombatMode="UNIVERSAL"
+            Config.AutoCombatPresetEnabled=true
+            Config.UndergroundModeEnabled=underfloor
+            if not underfloor and Config.UndergroundHover then
+                Config.UndergroundHover=false
+                if Runtime.ExitUnderground then
+                    Runtime.ExitUnderground("universal hover selected",false)
+                end
+            end
+            if not underfloor then
+                applyHover20Descents("UNIVERSAL_HOVER20")
+            end
+            activeClass=nil
+            sync(true)
+            saveConfig()
+        end,Color3.fromRGB(54,64,83))
+        uBtn.Name="UniversalCombatModeButton"
+        uBtn.Size=UDim2.new(.94,0,0,46)
+        combatTile(uBtn,Color3.fromRGB(72,196,162))
+        combatModeButtons["UNIVERSAL"]=uBtn
+    end
+    universalPositionHeading=combatSection(left,
+        "01u  |  UNIVERSAL — VỊ TRÍ (SIEGE TỰ HOVER)",Color3.fromRGB(48,59,81))
+    universalPositionHeading.Visible=false
+    for _,position in ipairs({"HOVER","UNDERGROUND"}) do
+        local choice=position
+        local btn=compactButton(left,"UNIVERSAL "..choice,function()
+            local underfloor=(choice=="UNDERGROUND")
+            Config.CombatMode="UNIVERSAL"
+            Config.AutoCombatPresetEnabled=true
+            Config.UniversalPosition=choice
+            Config.UndergroundModeEnabled=underfloor
+            if not underfloor and Config.UndergroundHover then
+                Config.UndergroundHover=false
+                if Runtime.ExitUnderground then
+                    Runtime.ExitUnderground("universal hover selected",false)
+                end
+            end
+            if not underfloor then
+                applyHover20Descents("UNIVERSAL_HOVER20")
+            end
+            activeClass=nil
+            sync(true)
+            saveConfig()
+        end,Color3.fromRGB(54,64,83))
+        btn.Size=UDim2.new(.94,0,0,43)
+        combatTile(btn,Color3.fromRGB(72,196,162))
+        btn.Visible=false
+        universalPositionButtons[choice]=btn
+    end
+    -- Six mutually exclusive legacy Combat profiles retained intact below UNIVERSAL.
     for _,mode in ipairs({"GINGIR","STELLA","ASTRAL","MELEE","RANGE","KATANA"}) do
         local modeKey=mode
         local btn=compactButton(left,modeKey.." MODE",function()
@@ -29274,6 +29385,8 @@ function Runtime.InitAutoCombatUI()
     end
     local modes=groupExisting("CombatModeGrid",combatModeButtons,
         {"GINGIR","STELLA","ASTRAL","MELEE","RANGE"},left,2)
+    local universalPos=groupExisting("UniversalPositionGrid",universalPositionButtons,
+        {"HOVER","UNDERGROUND"},left,2)
     local melee=groupExisting("MeleePositionGrid",meleePositionButtons,
         {"HOVER","UNDERGROUND"},left,2)
     local stella=groupExisting("StellaPositionGrid",stellaPositionButtons,
@@ -29288,7 +29401,7 @@ function Runtime.InitAutoCombatUI()
     local gingirM1=groupExisting("GingirM1Grid",gingirM1Buttons,
         {"FULL","S3_S5"},left,2)
     Runtime.CompactCombatGroupRows={
-        Modes=modes,Melee=melee,Stella=stella,Astral=astral,Range=range,
+        Modes=modes,Universal=universalPos,Melee=melee,Stella=stella,Astral=astral,Range=range,
         Katana=katana,
         GingirPosition=gingirPos,GingirM1=gingirM1
     }
