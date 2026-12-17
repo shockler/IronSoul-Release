@@ -1182,6 +1182,8 @@ local Config = {
 	AutoBuy = false,
     GroceryAutoBuy = false, -- OFF until the user explicitly switches ON.
     AutoHatchEnabled = false, -- independent persistent opt-in; only claim and start hatch.
+    AutoExpeditionEnabled = false, -- independent persistent opt-in; auto claim & dispatch pets.
+    ExpeditionSlots = {["1"]=false,["2"]=true,["3"]=true,["4"]=true},
     SiegeAutoByUser = {}, -- Season5 mode + enabled pools keyed by Roblox UserId; empty by default.
     GroceryFate = false, GroceryHarvest = false, GroceryAttack = false, GroceryBerserker = false,
     GrocerySilver = false, -- SeasonPotion_1, observed GoldShop_30; server availability unverified
@@ -1811,6 +1813,16 @@ Config.FastM1Legacy=(Config.FastM1Legacy==true) -- no migration: all existing ac
 Config.DualRotationEnabled=(Config.DualRotationEnabled==true)
 Config.DualWeaponEnabled=(Config.DualWeaponEnabled==true and not Config.DualRotationEnabled)
 Config.SkipGiftbreakerG=(Config.SkipGiftbreakerG==true)
+Config.AutoExpeditionEnabled=(Config.AutoExpeditionEnabled==true)
+if type(Config.ExpeditionSlots)~="table" then
+    Config.ExpeditionSlots={["1"]=false,["2"]=true,["3"]=true,["4"]=true}
+else
+    for _,k in ipairs({"1","2","3","4"}) do
+        if type(Config.ExpeditionSlots[k])~="boolean" then
+            Config.ExpeditionSlots[k]=(k~="1")
+        end
+    end
+end
 Config.HoldLeftMouse=(Config.HoldLeftMouse==true) -- safe OFF for prior saved account configs
 Config.UndergroundModeEnabled=(Config.UndergroundModeEnabled==true)
 if Config.CombatMode=="KATANA" then
@@ -25482,6 +25494,326 @@ end)()
     end
     Runtime.InitHatchUI()
     -- AUTO_HATCH_V2_END
+    -- AUTO_EXPEDITION_BEGIN
+    Runtime.InitExpeditionUI=function()
+        local SLOT_META={
+            {Id=1,Key="1",Short="S1 Gold",Name="Gold"},
+            {Id=2,Key="2",Short="S2 Foothill",Name="Central Foothill"},
+            {Id=3,Key="3",Short="S3 Desert",Name="Southern Desert"},
+            {Id=4,Key="4",Short="S4 River",Name="Western River"},
+        }
+        local DISPATCH_ORDER={2,3,4,1}
+        local hdr=Instance.new("TextLabel",spinTab)
+        hdr.Name="AutoExpeditionHeader"
+        hdr.Text="AUTO EXPEDITION (VIỄN CHINH PET)"
+        hdr.Font=Enum.Font.GothamBold
+        hdr.TextSize=13
+        hdr.TextColor3=Color3.fromRGB(250,218,140)
+        hdr.Size=UDim2.new(.94,0,0,30)
+        hdr.BackgroundColor3=Color3.fromRGB(48,55,74)
+        orderWidget(hdr)
+        local info=compactLabel(spinTab,"AUTO EXPEDITION | Đang chờ dữ liệu",34)
+        info.Name="AutoExpeditionInfo"
+        local detail=compactLabel(spinTab,"S1: ? | S2: ? | S3: ? | S4: ?",92)
+        detail.Name="AutoExpeditionDetail"
+        local claimedCount,startedCount=0,0
+        local busy,manual=false,false
+        local nextCycle=0
+        local lastSlotAction={}
+        local toggle
+        local slotButtons={}
+        local function getNowTs()
+            local tu=Framework.Modules.TimeUtil
+            if tu and type(tu.GetNow)=="function" then
+                local ok,v=pcall(function() return tu:GetNow() end)
+                if ok and type(v)=="number" and v>0 then return v end
+            end
+            return os.time()
+        end
+        local function getExpRemote()
+            local fw=ReplicatedStorage:FindFirstChild("Framework")
+            local gp=fw and fw:FindFirstChild("Gameplay")
+            local ps=gp and gp:FindFirstChild("PetsSystem")
+            local eu=ps and ps:FindFirstChild("PetsExpeditionUtil")
+            local re=eu and eu:FindFirstChild("RemoteEvent")
+            if re and re:IsA("RemoteEvent") then return re end
+            return nil
+        end
+        local function getDuration(expUtil)
+            if type(expUtil)=="table" then
+                for _,k in ipairs({"EXPEDITION_DURATION","ExpeditionDuration","EXPEDITION_TIME","ExpeditionTime","DURATION","Duration","ExploreTime","EXPLORE_TIME"}) do
+                    local v=tonumber(expUtil[k])
+                    if v and v>60 then return v end
+                end
+                for _,fn in ipairs({"GetDuration","GetExpeditionDuration","GetExploreTime"}) do
+                    if type(expUtil[fn])=="function" then
+                        local ok,v=pcall(function() return expUtil[fn](expUtil) end)
+                        if ok and type(v)=="number" and v>60 then return v end
+                    end
+                end
+            end
+            return 14400
+        end
+        local function slotProgress(expUtil,slotId,entry,nowTs)
+            if type(entry)~="table" or not entry.UID then return false,0 end
+            if type(expUtil)=="table" then
+                if type(expUtil.IsCompleted)=="function" then
+                    local ok,res=pcall(function() return expUtil:IsCompleted(entry) end)
+                    if ok and type(res)=="boolean" then
+                        if res then return true,0 end
+                    else
+                        local ok2,res2=pcall(function() return expUtil:IsCompleted(LocalPlayer,slotId) end)
+                        if ok2 and type(res2)=="boolean" and res2 then return true,0 end
+                    end
+                end
+                if type(expUtil.CanClaim)=="function" then
+                    local ok,res=pcall(function() return expUtil:CanClaim(LocalPlayer,slotId) end)
+                    if ok and res==true then return true,0 end
+                end
+                for _,fn in ipairs({"GetRemainTime","GetRemainingTime","GetLeftTime"}) do
+                    if type(expUtil[fn])=="function" then
+                        local ok,rem=pcall(function() return expUtil[fn](expUtil,entry) end)
+                        if ok and type(rem)=="number" then
+                            return rem<=0,math.max(0,math.ceil(rem))
+                        end
+                        local ok2,rem2=pcall(function() return expUtil[fn](expUtil,LocalPlayer,slotId) end)
+                        if ok2 and type(rem2)=="number" then
+                            return rem2<=0,math.max(0,math.ceil(rem2))
+                        end
+                    end
+                end
+            end
+            local dur=getDuration(expUtil)
+            local st=tonumber(entry.StartTime) or nowTs
+            local rem=math.max(0,math.ceil(dur-(nowTs-st)))
+            return rem<=0,rem
+        end
+        local function getAffinityLevel(pet)
+            local raw=tonumber(pet and pet.Affinity) or 0
+            local au=Framework.Modules.PetsAffinityUtil
+            if au then
+                for _,fn in ipairs({"GetAffinityLevel","GetLevel","CalcLevel","GetAffinityLv"}) do
+                    if type(au[fn])=="function" then
+                        local ok,lv=pcall(function() return au[fn](au,raw) end)
+                        if ok and type(lv)=="number" then return lv,raw end
+                    end
+                end
+            end
+            -- Raw affinity 11000 corresponds to level 10; threshold >3 level ~ >1000 raw
+            return (raw>=1000 and math.min(10,math.floor(raw/1000)) or raw),raw
+        end
+        local function getEntry(expMap,slotId)
+            if type(expMap)~="table" then return nil end
+            return expMap[slotId] or expMap[tostring(slotId)]
+        end
+        local function readExpeditionState()
+            local data=DataUtil and DataUtil:GetPlayerData(LocalPlayer)
+            local pets=data and data.Pets
+            assert(type(pets)=="table","Pets data not ready")
+            local expMap=type(pets.Expedition)=="table" and pets.Expedition or {}
+            local nowTs=getNowTs()
+            local todayUtc=math.floor(nowTs/86400)
+            local usedToday=(tonumber(pets.DailyDispatchDay)==todayUtc) and (tonumber(pets.DailyDispatchCount) or 0) or 0
+            local maxDaily=3
+            local expUtil=Framework.Modules.PetsExpeditionUtil
+            if type(expUtil)=="table" then
+                local m=tonumber(expUtil.DAILY_LIMIT or expUtil.DailyLimit or expUtil.MAX_DAILY_DISPATCH)
+                if m and m>0 then maxDaily=m end
+            end
+            local remainDaily=math.max(0,maxDaily-usedToday)
+            local busyUids={}
+            if type(pets.Equipped)=="table" then
+                for _,uid in pairs(pets.Equipped) do if uid~=nil then busyUids[uid]=true end end
+            end
+            for s=1,4 do
+                local e=getEntry(expMap,s)
+                if type(e)=="table" and e.UID~=nil then busyUids[e.UID]=true end
+            end
+            local candidates={}
+            local ownedByUid={}
+            if type(pets.Owned)=="table" then
+                for _,pet in pairs(pets.Owned) do
+                    if type(pet)=="table" and pet.UID~=nil then
+                        ownedByUid[pet.UID]=pet
+                        if not busyUids[pet.UID] then
+                            local lvAff,rawAff=getAffinityLevel(pet)
+                            if rawAff>0 and lvAff>=3 then
+                                candidates[#candidates+1]={
+                                    UID=pet.UID,
+                                    Id=tostring(pet.Id or "Pet"),
+                                    Lv=tonumber(pet.Lv) or 0,
+                                    Star=tonumber(pet.Star) or 0,
+                                    AffLv=lvAff,
+                                    AffRaw=rawAff,
+                                }
+                            end
+                        end
+                    end
+                end
+            end
+            table.sort(candidates,function(a,b)
+                if a.AffRaw~=b.AffRaw then return a.AffRaw>b.AffRaw end
+                if a.Lv~=b.Lv then return a.Lv>b.Lv end
+                if a.Star~=b.Star then return a.Star>b.Star end
+                return (tonumber(a.UID) or 0)<(tonumber(b.UID) or 0)
+            end)
+            return pets,expMap,expUtil,nowTs,remainDaily,maxDaily,candidates,ownedByUid
+        end
+        local function refreshToggle()
+            toggle.Text=Config.AutoExpeditionEnabled and "[ON] AUTO EXPEDITION" or "[OFF] AUTO EXPEDITION"
+            toggle.BackgroundColor3=Config.AutoExpeditionEnabled
+                and Color3.fromRGB(33,123,80) or Color3.fromRGB(49,83,125)
+            for _,meta in ipairs(SLOT_META) do
+                local b=slotButtons[meta.Key]
+                if b and b.Parent then
+                    local on=Config.ExpeditionSlots[meta.Key]==true
+                    b.Text=(on and "[ON] " or "[OFF] ")..meta.Short
+                    b.BackgroundColor3=on and Color3.fromRGB(42,112,86) or Color3.fromRGB(54,60,76)
+                end
+            end
+        end
+        local function paint()
+            local _,expMap,expUtil,nowTs,remainDaily,maxDaily,candidates,ownedByUid=readExpeditionState()
+            local lines={}
+            for _,meta in ipairs(SLOT_META) do
+                local e=getEntry(expMap,meta.Id)
+                local statusStr="EMPTY"
+                if type(e)=="table" and e.UID~=nil then
+                    local done,rem=slotProgress(expUtil,meta.Id,e,nowTs)
+                    local pet=ownedByUid[e.UID]
+                    local petName=pet and tostring(pet.Id or ""):gsub("^Pet_","") or ("#"..tostring(e.UID))
+                    if done then
+                        statusStr="COMPLETED | "..petName
+                    else
+                        local h=math.floor(rem/3600)
+                        local m=math.floor((rem%3600)/60)
+                        statusStr=string.format("EXPLORING %dh%02dm | %s",h,m,petName)
+                    end
+                end
+                local mark=(Config.ExpeditionSlots[meta.Key]==true) and "*" or "-"
+                lines[#lines+1]=mark..meta.Short..": "..statusStr
+            end
+            info.Text=string.format("AUTO EXPEDITION | Lượt: %d/%d | Pet sẵn: %d | Claim: %d | Start: %d",
+                remainDaily,maxDaily,#candidates,claimedCount,startedCount)
+            detail.Text=table.concat(lines,"\n")
+        end
+        local function runCycle()
+            local re=getExpRemote()
+            assert(re,"Thiếu PetsExpeditionUtil.RemoteEvent")
+            local _,expMap,expUtil,nowTs=readExpeditionState()
+            local acted=false
+            -- 1. Claim all COMPLETED slots
+            for s=1,4 do
+                if not Runtime.Alive or isTransitioning() then return end
+                local e=getEntry(expMap,s)
+                if type(e)=="table" and e.UID~=nil then
+                    local done=slotProgress(expUtil,s,e,nowTs)
+                    if done and (os.clock()-(lastSlotAction["C"..s] or 0))>=6 then
+                        lastSlotAction["C"..s]=os.clock()
+                        local ok=pcall(function() re:FireServer("Claim",s) end)
+                        if ok then
+                            claimedCount=claimedCount+1
+                            acted=true
+                            Runtime.Log("EXPEDITION_CLAIM slot="..s)
+                            task.wait(0.85)
+                        end
+                    end
+                end
+            end
+            if not Runtime.Alive or isTransitioning() then return end
+            -- 2. Re-read fresh state and Dispatch enabled empty slots
+            local _,expMap2,_,_,remainDaily,_,candidates=readExpeditionState()
+            local candIdx=1
+            for _,s in ipairs(DISPATCH_ORDER) do
+                if not Runtime.Alive or isTransitioning() then return end
+                if remainDaily<=0 then break end
+                local key=tostring(s)
+                if Config.ExpeditionSlots[key]==true and getEntry(expMap2,s)==nil then
+                    local pet=candidates[candIdx]
+                    if not pet then break end
+                    if (os.clock()-(lastSlotAction["D"..s] or 0))>=6 then
+                        candIdx=candIdx+1
+                        lastSlotAction["D"..s]=os.clock()
+                        local ok=pcall(function() re:FireServer("Dispatch",s,pet.UID) end)
+                        if ok then
+                            startedCount=startedCount+1
+                            remainDaily=remainDaily-1
+                            acted=true
+                            Runtime.Log("EXPEDITION_DISPATCH slot="..s.." uid="..tostring(pet.UID).." id="..pet.Id)
+                            task.wait(0.85)
+                        end
+                    end
+                end
+            end
+            if acted then pcall(paint) end
+        end
+        toggle=compactButton(spinTab,"[OFF] AUTO EXPEDITION",function()
+            Config.AutoExpeditionEnabled=not Config.AutoExpeditionEnabled
+            saveConfig()
+            refreshToggle()
+            manual=false
+            nextCycle=0
+        end,Color3.fromRGB(49,83,125))
+        toggle.Name="AutoExpeditionToggle"
+        local slotBox=Instance.new("Frame",spinTab)
+        slotBox.Name="AutoExpeditionSlots"
+        slotBox.Size=UDim2.new(.94,0,0,66)
+        slotBox.BackgroundTransparency=1
+        orderWidget(slotBox)
+        for i,meta in ipairs(SLOT_META) do
+            local m=meta
+            local col=(i-1)%2
+            local row=math.floor((i-1)/2)
+            local b=Instance.new("TextButton",slotBox)
+            b.Size=UDim2.new(.485,0,0,29)
+            b.Position=UDim2.new(col==0 and 0 or .515,0,0,row*34)
+            b.Font=Enum.Font.GothamBold
+            b.TextSize=11
+            b.TextColor3=Color3.fromRGB(240,244,252)
+            b.AutoButtonColor=true
+            local c=Instance.new("UICorner",b); c.CornerRadius=UDim.new(0,6)
+            b.MouseButton1Click:Connect(function()
+                Config.ExpeditionSlots[m.Key]=not (Config.ExpeditionSlots[m.Key]==true)
+                saveConfig()
+                refreshToggle()
+                pcall(paint)
+            end)
+            slotButtons[m.Key]=b
+        end
+        refreshToggle()
+        local scanBtn=compactButton(spinTab,"SCAN EXPEDITION",function()
+            local ok,err=pcall(paint)
+            if not ok then info.Text="EXPEDITION: "..tostring(err):sub(1,95) end
+        end,Color3.fromRGB(51,90,119))
+        scanBtn.Name="AutoExpeditionScan"
+        local onceBtn=compactButton(spinTab,"CLAIM & START (1 LẦN)",function()
+            if not busy then manual=true; nextCycle=0 end
+        end,Color3.fromRGB(65,124,77))
+        onceBtn.Name="AutoExpeditionOnce"
+        task.spawn(function()
+            while Runtime.Alive do
+                local now=os.clock()
+                if (Config.AutoExpeditionEnabled or manual) and now>=nextCycle then
+                    nextCycle=now+15
+                    if not isTransitioning() then
+                        busy=true
+                        local ok,err=pcall(runCycle)
+                        busy=false
+                        manual=false
+                        if not ok then
+                            Runtime.Log("EXPEDITION_CYCLE_ERROR "..tostring(err))
+                            info.Text="EXPEDITION lỗi: "..tostring(err):sub(1,95)
+                        end
+                    end
+                    nextCycle=math.max(nextCycle,os.clock()+2)
+                end
+                pcall(paint)
+                task.wait(2)
+            end
+        end)
+    end
+    Runtime.InitExpeditionUI()
+    -- AUTO_EXPEDITION_END
     Context.SetScroll(spinTab) -- Fortify widgets belong to Spin, not Utilities.
     -- AUTO_FORTIFY_UUID_12_BEGIN
     -- Opt-in, one chosen owned UUID only. Raw Fortify 1 => +0 and 13 => +12.
@@ -30361,8 +30693,9 @@ function Runtime.FinalizeMonolithicUI()
     for _,item in ipairs(items) do
         local honor=item:IsA("TextButton") and item.Text:find("HONOR SPIN",1,true)==1
         local hatch=item.Name:find("AutoHatch",1,true)==1
+        local exp=item.Name:find("AutoExpedition",1,true)==1
         local box=item.Name:find("OpenBox",1,true)==1
-        item.Parent=(honor or hatch or box) and columns[2] or columns[1]
+        item.Parent=(honor or hatch or exp or box) and columns[2] or columns[1]
     end
     local honorHeader=Instance.new("TextLabel",columns[2])
     honorHeader.LayoutOrder=-100
