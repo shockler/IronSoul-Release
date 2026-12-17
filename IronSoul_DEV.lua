@@ -1307,6 +1307,16 @@ local Config = {
     SellHold = false, -- Legacy Sell Hold state retained for diagnostics only.
     AutoSellBlacklist = false, -- strict 4/4 good Gear affixes; canonical Gear Scanner V2.3. OFF until manually tested.
     AutoSellBlacklistBelowLevel = 0, -- Optional gear level cutoff: Sell if GetLv < value; 0 = disabled.
+    AutoSellLvFreeTotalStats = true, -- Sell configured Lv.Free weapons when Total Stats < min%.
+    LvFreeMinTotalStats = {
+        Sickle_Grand_Xmas = 240,     -- Winter Edge
+        Gun_StellaPistols = 270,     -- Stella Judgement
+        Heavy_Tachi_Spin_S5 = 234,   -- Ninja Katana
+        Staff_SPRastar_Spin_S5 = 260,-- Galaxy Rastar
+        Bow_Grand_Xmas = 240,        -- Starlit Wish
+        Sickle_StarShard = 225,      -- Requiem
+        Heavy_Odin_Spin_S4 = 180,    -- Gungnir
+    },
     SimpleSellMode = true, -- User-authorized: unlocked means sellable, Forge output sold by exact UUID; no global Sell Hold.
 	DamageFilter = "crit,attack,atk,damage,dmg",
 	LobbyEntrances = {},
@@ -1425,6 +1435,21 @@ local blacklistCutoff=tonumber(Config.AutoSellBlacklistBelowLevel)
 Config.AutoSellBlacklistBelowLevel = blacklistCutoff and blacklistCutoff==blacklistCutoff
     and blacklistCutoff%1==0 and blacklistCutoff>=0 and blacklistCutoff<=1000
     and blacklistCutoff or 0
+Config.AutoSellLvFreeTotalStats = (Config.AutoSellLvFreeTotalStats ~= false)
+do
+    local defaults={
+        Sickle_Grand_Xmas=240,Gun_StellaPistols=270,Heavy_Tachi_Spin_S5=234,
+        Staff_SPRastar_Spin_S5=260,Bow_Grand_Xmas=240,Sickle_StarShard=225,
+        Heavy_Odin_Spin_S4=180
+    }
+    if type(Config.LvFreeMinTotalStats)~="table" then Config.LvFreeMinTotalStats={} end
+    for id,defVal in pairs(defaults) do
+        local v=tonumber(Config.LvFreeMinTotalStats[id])
+        if not v or v~=v or v<0 or v>2000 then
+            Config.LvFreeMinTotalStats[id]=defVal
+        end
+    end
+end
 Config.AutoTrashSell = Config.AutoTrashSell == true
 -- Four-item Grocery runs under its own explicit opt-in, not legacy AutoBuy.
 Config.GroceryAutoBuy = Config.GroceryAutoBuy == true
@@ -4734,10 +4759,30 @@ do
         return false,"ALL_4_GOOD" -- exactly 4 good => KEEP
     end
 
+    local totalStatKeys={"AtkBonus","SkillDmgBonus","CHRate","CHDmgBonus"}
+    local lvFreeWeaponOrder={
+        "Sickle_Grand_Xmas","Gun_StellaPistols","Heavy_Tachi_Spin_S5",
+        "Staff_SPRastar_Spin_S5","Bow_Grand_Xmas","Sickle_StarShard","Heavy_Odin_Spin_S4"
+    }
+    function Runtime.GearTotalStatsPercent(entry)
+        if type(entry)~="table" or entry.AttrsRead~=true or entry.ClassVerified~=true then return nil end
+        local cap=entry.CanonicalAttrsPercent
+        if type(cap)~="table" then return nil end
+        local sum=0
+        for _,k in ipairs(totalStatKeys) do
+            local v=cap[k]
+            if v~=nil then
+                if type(v)~="number" or v~=v or math.abs(v)>=1e12 then return nil end
+                sum=sum+v
+            end
+        end
+        return sum
+    end
+
     -- Builds an independent list; never mutates the Gear Score table/cache.
     function Runtime.GearBlacklistPreview()
         local out={Sell={},Keep=0,Protected=0,Unknown=0,
-            FreeLevelProtected=0,FreeLevelUnknown=0,LowLevelSell=0,
+            FreeLevelProtected=0,FreeLevelUnknown=0,LowLevelSell=0,LvFreeLowStatSell=0,
             Reasons={},BadKeys={},InventoryKnown=false}
         local v2=Runtime.GearDPSV2
         if not v2 or type(v2.ScanReadonly)~="function" then
@@ -4759,7 +4804,46 @@ do
             return out
         end
         out.InventoryKnown=true
+        local lvFreeCfg=(Config.AutoSellLvFreeTotalStats==true and type(Config.LvFreeMinTotalStats)=="table")
+            and Config.LvFreeMinTotalStats or nil
         for _,entry in ipairs(report.Items) do
+            local minStat=lvFreeCfg and entry.ID and tonumber(lvFreeCfg[tostring(entry.ID)]) or nil
+            if minStat and minStat>0 then
+                if entry.Locked~=false or entry.Equipped~=false then
+                    out.Protected=out.Protected+1
+                elseif type(entry.UUID)~="string" or entry.UUID=="" then
+                    out.Unknown=out.Unknown+1
+                    out.Reasons.UUID_INVALID=(out.Reasons.UUID_INVALID or 0)+1
+                else
+                    local free,freeWhy=Runtime.GearBlacklistLvFreeGuard(entry,owned)
+                    if free~=true then
+                        out.Protected=out.Protected+1
+                        if free==nil then out.FreeLevelUnknown=out.FreeLevelUnknown+1 end
+                        out.Reasons[freeWhy or "LVFREE_UNVERIFIED"]=(out.Reasons[freeWhy or "LVFREE_UNVERIFIED"] or 0)+1
+                    else
+                        local total=Runtime.GearTotalStatsPercent(entry)
+                        if total==nil then
+                            out.Unknown=out.Unknown+1
+                            out.Reasons.LVFREE_TOTAL_UNVERIFIED=(out.Reasons.LVFREE_TOTAL_UNVERIFIED or 0)+1
+                        elseif total+1e-6<minStat then
+                            local allowed,why=canSellUUID(entry.UUID,"BLACKLIST",owned,entry)
+                            if allowed then
+                                out.Sell[#out.Sell+1]=entry.UUID
+                                out.LvFreeLowStatSell=out.LvFreeLowStatSell+1
+                                local bk="LVFREE<"..tostring(minStat)..":"..tostring(entry.ID)
+                                out.BadKeys[bk]=(out.BadKeys[bk] or 0)+1
+                            else
+                                out.Protected=out.Protected+1
+                                out.Reasons[why or "SELL_GUARD_UNKNOWN"]=
+                                    (out.Reasons[why or "SELL_GUARD_UNKNOWN"] or 0)+1
+                            end
+                        else
+                            out.Protected=out.Protected+1
+                            out.FreeLevelProtected=out.FreeLevelProtected+1
+                        end
+                    end
+                end
+            else
             local sell,bad=Runtime.GearBlacklistClassify(entry)
             if sell==false then
                 out.Keep=out.Keep+1
@@ -4794,11 +4878,20 @@ do
                 end
                 end
             end
+            end
         end
         table.sort(out.Sell)
+        local lvSig={}
+        if lvFreeCfg then
+            for _,id in ipairs(lvFreeWeaponOrder) do
+                lvSig[#lvSig+1]=id.."="..tostring(tonumber(lvFreeCfg[id]) or 0)
+            end
+        end
         -- A cutoff changed between Preview and Sell must invalidate the
         -- whole transaction even if the UUID list happened to stay identical.
         out.Signature="LV<"..tostring(Config.AutoSellBlacklistBelowLevel or 0)
+            .."|LVFREE="..tostring(Config.AutoSellLvFreeTotalStats==true)
+            .."|"..table.concat(lvSig,",")
             .."|"..table.concat(out.Sell,"|")
         return out
     end
@@ -5654,6 +5747,17 @@ end
             local n=tonumber(oldBag[id])
             if not n or n<qty then return stopClone("ORE_COUNT_CHANGED_BEFORE_FORGE") end
             previous[id]=n
+        end
+        -- Pre-check Equipment Bag capacity BEFORE Forge so a full 100/100 bag
+        -- pauses cleanly instead of tripping CloneForgeHold / ForgeUncertain.
+        if EquipmentUtil and type(EquipmentUtil.CheckCanAdd)=="function" then
+            local okAdd,canAdd=pcall(function() return EquipmentUtil:CheckCanAdd(LocalPlayer,1) end)
+            if okAdd and canAdd==false then
+                Runtime.CloneForgeNextScanAt=now+5
+                Runtime.BlacklistNextAttemptAt=0
+                status("TÚI ĐỒ ĐẦY — tạm dừng 5s chờ Auto Sell (hoặc bán bớt) rồi tự rèn tiếp")
+                return false
+            end
         end
         -- Write-ahead HOLD: if Delta crashes/reinjects mid-Forge, a stale
         -- saved cursor can NEVER silently repeat an irreversible transaction.
@@ -26369,27 +26473,28 @@ end)()
         stop.LayoutOrder=-82
         local resetConfirmAt=0
         local reset=compactButton(utilityTab,"RESET CLONE FORGE HOLD (MANUAL)",function()
-            assert(not Runtime.ForgeUncertain and not Runtime.CloneForgeBusy
+            assert(not Runtime.CloneForgeBusy
                 and not Runtime.ForgeBusy and not Runtime.Owner
-                and not Runtime.BatchActive,"Cần kết thúc Forge cũ; ForgeUncertain phải rejoin và kiểm tra.")
-            if not Config.CloneForgeHold then
+                and not Runtime.BatchActive,"Cần kết thúc phiên Forge đang chạy trước.")
+            if not Config.CloneForgeHold and not Runtime.ForgeUncertain then
                 cloneLabel.Text="Clone Forge Hold đang OFF. Bật toggle để auto Forge."
                 return
             end
             if os.clock()>resetConfirmAt then
                 resetConfirmAt=os.clock()+8
-                cloneLabel.Text="Kiểm tra túi và UUID Forge mới, bấm RESET lần 2 trong 8s."
+                cloneLabel.Text="Kiểm tra túi đồ, bấm RESET lần 2 trong 8s để mở khóa Hold/Uncertain."
                 return
             end
             resetConfirmAt=0
             Config.CloneForgeEnabled=false
             Config.CloneForgeHold=false
+            Runtime.ForgeUncertain=false
             local ok,err=Runtime.SaveCloneForgeState(false)
             if not ok then
                 cloneLabel.Text="RESET FAILED: "..tostring(err):sub(1,130)
                 return
             end
-            cloneLabel.Text="HOLD RESET; NEXT="..Config.CloneForgeNextStep.."/4 | Toggle để bật."
+            cloneLabel.Text="HOLD/UNCERTAIN RESET; NEXT="..Config.CloneForgeNextStep.."/4 | Bật lại để chạy."
         end)
         reset.LayoutOrder=-81
     end
@@ -26518,22 +26623,86 @@ end)()
             details[#details+1]=bad[i].Key.."="..bad[i].Count
         end
         blacklistInfo.Text="V2.3 PREVIEW: SELL "..#report.Sell
-            .." | LV BELOW SELL "..tostring(report.LowLevelSell or 0)
+            .." | LV.FREE<STAT "..tostring(report.LvFreeLowStatSell or 0)
+            .." | LV< "..tostring(report.LowLevelSell or 0)
             .." | KEEP 4/4 "..report.Keep
             .." | LV.FREE KEEP "..tostring(report.FreeLevelProtected or 0)
-            .." | DEF UNKNOWN SKIP "..tostring(report.FreeLevelUnknown or 0)
-            .." | LOCK/EQUIPPED/PROTECTED "..report.Protected
-            .." | UNKNOWN "..report.Unknown
+            .." | LOCK/EQ "..report.Protected
+            .." | UNK "..report.Unknown
             .." | Bad: "..(#details>0 and table.concat(details,", ") or "NONE")
         StatusLbl.Text="BLACKLIST PREVIEW: "..#report.Sell
-            .." SELL | LV BELOW "..tostring(report.LowLevelSell or 0)
-            .." | "..tostring(report.FreeLevelProtected or 0)
-            .." LV.FREE KEEP | "..tostring(report.FreeLevelUnknown or 0)
-            .." DEF UNKNOWN SKIP | NO SELL SENT"
+            .." SELL (LV.FREE<STAT "..tostring(report.LvFreeLowStatSell or 0)..")"
+            .." | LV.FREE KEEP "..tostring(report.FreeLevelProtected or 0).." | NO SELL SENT"
         Runtime.Log("BLACKLIST_PREVIEW sell="..#report.Sell
+            .." lvfree_sell="..tostring(report.LvFreeLowStatSell or 0)
             .." keep="..report.Keep.." protected="..report.Protected
             .." unknown="..report.Unknown)
     end,Color3.fromRGB(59,98,146))
+    addToggle("SELL LV.FREE < TOTAL STATS (7 WEAPONS)","AutoSellLvFreeTotalStats")
+    ;(function()
+        local weaponMeta={
+            {Id="Sickle_Grand_Xmas",Label="Winter Edge (%)"},
+            {Id="Gun_StellaPistols",Label="Stella Judgement (%)"},
+            {Id="Heavy_Tachi_Spin_S5",Label="Ninja Katana (%)"},
+            {Id="Staff_SPRastar_Spin_S5",Label="Galaxy Rastar (%)"},
+            {Id="Bow_Grand_Xmas",Label="Starlit Wish (%)"},
+            {Id="Sickle_StarShard",Label="Requiem (%)"},
+            {Id="Heavy_Odin_Spin_S4",Label="Gungnir (%)"},
+        }
+        local panel=Instance.new("Frame",utilityTab)
+        panel.Name="LvFreeTotalStatsThresholds"
+        panel.Size=UDim2.new(0.94,0,0,#weaponMeta*30+12)
+        panel.BackgroundColor3=Color3.fromRGB(30,33,48)
+        panel.BorderSizePixel=0
+        orderWidget(panel)
+        local c=Instance.new("UICorner",panel); c.CornerRadius=UDim.new(0,6)
+        for i,m in ipairs(weaponMeta) do
+            local id,label=m.Id,m.Label
+            local y=6+(i-1)*30
+            local lbl=Instance.new("TextLabel",panel)
+            lbl.Position=UDim2.new(0,8,0,y)
+            lbl.Size=UDim2.new(0.62,-8,0,26)
+            lbl.BackgroundTransparency=1
+            lbl.TextColor3=Color3.fromRGB(228,234,248)
+            lbl.Font=Enum.Font.GothamSemibold
+            lbl.TextSize=11
+            lbl.TextXAlignment=Enum.TextXAlignment.Left
+            lbl.Text=label.." (0=KEEP)"
+            local box=Instance.new("TextBox",panel)
+            box.Position=UDim2.new(0.64,0,0,y)
+            box.Size=UDim2.new(0.34,-6,0,26)
+            box.BackgroundColor3=Color3.fromRGB(45,50,68)
+            box.TextColor3=Color3.new(1,1,1)
+            box.Font=Enum.Font.GothamBold
+            box.TextSize=12
+            box.ClearTextOnFocus=false
+            box.Text=tostring((Config.LvFreeMinTotalStats and Config.LvFreeMinTotalStats[id]) or 0)
+            local bc=Instance.new("UICorner",box); bc.CornerRadius=UDim.new(0,5)
+            box.FocusLost:Connect(function()
+                if not Runtime.Alive then return end
+                local raw=tostring(box.Text or ""):match("^%s*(.-)%s*$")
+                local n=tonumber(raw)
+                local cur=(Config.LvFreeMinTotalStats and Config.LvFreeMinTotalStats[id]) or 0
+                if not n or n~=n or n<0 or n>2000 then
+                    box.Text=tostring(cur)
+                    StatusLbl.Text=label..": nhập số 0..2000 (0 = luôn giữ)."
+                    return
+                end
+                if type(Config.LvFreeMinTotalStats)~="table" then Config.LvFreeMinTotalStats={} end
+                Config.LvFreeMinTotalStats[id]=n
+                local ok,err=saveConfig()
+                if not ok then
+                    Config.LvFreeMinTotalStats[id]=cur
+                    box.Text=tostring(cur)
+                    StatusLbl.Text="Không lưu được mốc "..label..": "..tostring(err)
+                    return
+                end
+                box.Text=tostring(n)
+                Runtime.BlacklistNextAttemptAt=0
+                StatusLbl.Text=string.format("LV.FREE %s: bán nếu Total Stats < %s%%",label,tostring(n))
+            end)
+        end
+    end)()
 
 end)() -- v4.9.49: separate Luau function scope; do not merge into outer AIO.
 Runtime.ToggleRefresh.HybridRoute=nil
@@ -31061,7 +31230,7 @@ function Runtime.FinalizeMonolithicUI()
                 {"Grocery","04 | GROCERY / POTIONS"},
                 {"Graphics","05 | LOW FX / HIỂN THỊ",{"LOW FX"}},
                 {"SellGear","06 | SELL GEAR / BẢO VỆ",{
-                    "SELL ALL UNLOCKED","AUTO SELL BLACKLIST","SELL GEAR LV"
+                    "SELL ALL UNLOCKED","AUTO SELL BLACKLIST","SELL GEAR LV","SELL LV.FREE"
                 }}
             })
         end
