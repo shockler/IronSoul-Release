@@ -4787,7 +4787,7 @@ do
     function Runtime.GearBlacklistPreview()
         local out={Sell={},Keep=0,Protected=0,Unknown=0,
             FreeLevelProtected=0,FreeLevelUnknown=0,LowLevelSell=0,LvFreeLowStatSell=0,
-            Reasons={},BadKeys={},InventoryKnown=false}
+            LvFreeSellUUIDs={},Reasons={},BadKeys={},InventoryKnown=false}
         local v2=Runtime.GearDPSV2
         if not v2 or type(v2.ScanReadonly)~="function" then
             out.Error="SCANNER_V23_NOT_READY"
@@ -4834,6 +4834,7 @@ do
                             if allowed then
                                 out.Sell[#out.Sell+1]=entry.UUID
                                 out.LvFreeLowStatSell=out.LvFreeLowStatSell+1
+                                out.LvFreeSellUUIDs[entry.UUID]={ID=tostring(entry.ID),MinStat=minStat,Total=total}
                                 local bk="LVFREE<"..tostring(minStat)..":"..tostring(entry.ID)
                                 out.BadKeys[bk]=(out.BadKeys[bk] or 0)+1
                             else
@@ -4943,13 +4944,25 @@ do
                     return EquipmentUtil:IsLocked(LocalPlayer,uuid)
                 end)
                 -- Defense-in-depth: the SAME Free-level guard must pass
-                -- immediately before the ONE irreversible batch Sell call.
+                -- immediately before the ONE irreversible batch Sell call,
+                -- except for verified Lv.Free weapons explicitly authorized
+                -- below their configured Total Stats threshold.
                 local free,freeWhy=Runtime.GearBlacklistLvFreeGuard({
                     UUID=uuid,ID=owned[uuid] and owned[uuid].ID
                 },owned)
                 if free~=false then
-                    Runtime.Log("BLACKLIST_BLOCK_LV_FREE "..tostring(freeWhy))
-                    return {Reason="BLACKLIST_LV_FREE_PROTECTED"}
+                    local rawId=owned[uuid] and tostring(owned[uuid].ID)
+                    local lvInfo=fresh.LvFreeSellUUIDs and fresh.LvFreeSellUUIDs[uuid]
+                    local minStat=(Config.AutoSellLvFreeTotalStats==true
+                        and type(Config.LvFreeMinTotalStats)=="table" and rawId)
+                        and tonumber(Config.LvFreeMinTotalStats[rawId]) or nil
+                    local allowLvFree=(free==true and type(lvInfo)=="table"
+                        and lvInfo.ID==rawId and minStat and minStat>0
+                        and type(lvInfo.Total)=="number" and lvInfo.Total+1e-6<minStat)
+                    if not allowLvFree then
+                        Runtime.Log("BLACKLIST_BLOCK_LV_FREE "..tostring(freeWhy))
+                        return {Reason="BLACKLIST_LV_FREE_PROTECTED"}
+                    end
                 end
                 if type(uuid)~="string" or uuid==""
                     or type(owned[uuid])~="table"
