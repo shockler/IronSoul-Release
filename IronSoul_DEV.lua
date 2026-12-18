@@ -4705,8 +4705,7 @@ Runtime.SafeSellOne=safeSellOne
 -- powering Gear Score's interactive table and its verified manual Equip.
 do
     local whitelist={
-        AtkBonus=true,CHDmgBonus=true,SkillDmgBonus=true,
-        CHRate=true,SkillCDReduce=true
+        AtkBonus=true,CHDmgBonus=true,SkillDmgBonus=true,CHRate=true
     }
     -- Verified against the game's EquipmentSlots and EquipmentUtil source:
     -- EquipmentSlots.Equip and EquipBest skip the level gate precisely when
