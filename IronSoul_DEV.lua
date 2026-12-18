@@ -6802,7 +6802,7 @@ end
         end)
         if ok then journal=j else loadError=tostring(j) end
     end
-    Runtime.ForgeBatchPending=journal~=nil and journal.Phase~="DONE"
+    Runtime.ForgeBatchPending=false
     local function readBag()
         local ok,raw=pcall(function()return DataUtil:GetValue(LocalPlayer,{"Ores"})end)
         if not ok or type(raw)~="table" then return nil end
@@ -6883,115 +6883,116 @@ end
         end
         return jobs,counts,bag
     end
-    local function finish(reason,rejoin)
-        local bag=readBag()
-        journal.Fingerprint=bag and fingerprint(bag) or nil
-        -- A failed transaction may get one fresh-session plan for the same
-        -- inventory; the persisted retry fingerprint prevents a rejoin loop.
-        if rejoin and journal.Fingerprint and journal.RetryFingerprint~=journal.Fingerprint then
-            journal.RetryFingerprint=journal.Fingerprint; journal.RetryFresh=true
-        else journal.RetryFresh=false end
+    local bagFullNextAt=0
+    local function finish(reason,hadError)
+        journal.Fingerprint=nil
+        journal.NoRecipe=false
+        journal.RetryFresh=false
+        journal.Rejoin=false
         journal.Settings=settings()
-        journal.Phase=(rejoin or journal.Rejoin) and "REJOIN" or "DONE"
+        journal.Phase="DONE"
         journal.At=0;journal.Attempts=0
         if batch then status(reason.." "..batch.Done.."/"..#batch.Jobs.." OK="..batch.OK.." FAIL="..batch.Fail)
         else status(reason) end
         batch=nil
         Config.OreCleanupActive=false;Config.AutoClearTrashPending=false
-        Runtime.ForgeBatchPending=journal.Phase~="DONE"
-        if not save() then journal.Phase="REJOIN";Runtime.ForgeBatchPending=true;return false end
-        pcall(saveConfig);return true
+        Runtime.ForgeBatchPending=false
+        pcall(save)
+        pcall(saveConfig)
+        return true
     end
     function Runtime.DirectOreSellCancelBatch()
         if not batch then return false end
-        journal.Rejoin=false
         finish("DIRECT ORE SELL: invalidate stale plan",false)
         return true
     end
     function Runtime.ForgeBatchRecoveryTick()
-        if not journal or journal.Phase=="DONE" then return false end
+        if not journal or journal.Phase=="DONE" then
+            Runtime.ForgeBatchPending=false
+            return false
+        end
         if batch and journal.Phase=="RUNNING" then
             if Runtime.ForgeBatchOwns() then return false end
-            journal.Rejoin=false
             finish("CANCELLED BY MODE OR TOGGLE CHANGE",false)
             return true
         end
-        Runtime.ForgeBatchPending=true
+        -- Post-forge auto-rejoin disabled: never call TeleportService:Teleport.
+        -- Clear any leftover REJOIN/RUNNING journal from previous versions so
+        -- DirectOreSell, AutoBlacklist and Mythic Forge resume immediately.
         if not Runtime.Alive or not GamePlaceUtil:IsMain() or isTransitioning()
             or Runtime.ForgeBusy or Runtime.Owner or Runtime.EntryBusy or Runtime.ShopBusy
-            or Runtime.BatchActive or Runtime.SellBusy or Runtime.RunPlannerRejoinPending then return true end
-        local currentJob=jobId()
-        if currentJob=="" then status("REJOIN_JOB_UNKNOWN");return true end
-        if journal.Job~=currentJob then
-            if not nativeClean() or not readBag() then status("NEW SERVER: native Forge not clean");return true end
-            Runtime.ForgeUncertain=false
-            Runtime.AutoClearTrashErrorBlocked=false;Runtime.AutoClearTrashBlocked=false
-            Runtime.MythicTrashNextScanAt=0;Runtime.AutoClearTrashNextScanAt=0;Runtime.CloneForgeNextScanAt=0
-            Config.OreCleanupActive=false
-            if journal.RestoreKeep and not Runtime.CloneForgeLoadError then
-                Config.CloneForgeHold=false;Config.CloneForgeEnabled=true
-                if not Runtime.SaveCloneForgeState(true) then return true end
-            end
-            if journal.RetryFresh or journal.Phase=="RUNNING" then journal.Fingerprint=nil end
-            journal.RetryFresh=false
-            journal.Job=currentJob;journal.Phase="DONE";journal.At=0;journal.Attempts=0;journal.RestoreKeep=false
-            if not save() then journal.Phase="REJOIN";Runtime.ForgeBatchPending=true;return true end
-            Runtime.ForgeBatchPending=false;status("REJOIN CONFIRMED");return false
+            or Runtime.BatchActive or Runtime.SellBusy then return false end
+        if Runtime.ForgeUncertain or not nativeClean() then
+            Runtime.ForgeBatchPending=false
+            return false
         end
-        if journal.Phase=="RUNNING" then
-            journal.Phase="REJOIN";journal.At=0;journal.Attempts=0;journal.Fingerprint=nil
-            if not save() then return true end
+        if journal.RestoreKeep and not Runtime.CloneForgeLoadError then
+            Config.CloneForgeHold=false;Config.CloneForgeEnabled=true
+            pcall(function() Runtime.SaveCloneForgeState(true) end)
         end
-        local now=os.time()
-        if now-(tonumber(journal.At) or 0)<30 then return true end
-        if (tonumber(journal.Attempts) or 0)>=2 then
-            if Runtime.ForgeUncertain or not nativeClean() then status("REJOIN FAILED; native Forge uncertain");return true end
-            journal.Phase="DONE"
-            if not save() then journal.Phase="REJOIN";return true end
-            Runtime.ForgeBatchPending=false;status("REJOIN FAILED twice; continue if bag permits");return false
-        end
-        journal.At=now;journal.Attempts=(tonumber(journal.Attempts) or 0)+1
-        if not save() then return true end
-        pcall(saveConfig)
-        status("REJOIN "..journal.Attempts.."/2")
-        local ok,err=pcall(function()game:GetService("TeleportService"):Teleport(game.PlaceId,LocalPlayer)end)
-        if not ok then status("REJOIN ERROR "..tostring(err)) end
-        return true
+        journal.Job=jobId()
+        journal.Phase="DONE"
+        journal.Rejoin=false
+        journal.Fingerprint=nil
+        journal.NoRecipe=false
+        journal.RetryFresh=false
+        journal.At=0;journal.Attempts=0;journal.RestoreKeep=false
+        Runtime.ForgeBatchPending=false
+        pcall(save)
+        status("JOURNAL CLEARED (NO REJOIN)")
+        return false
     end
     function Runtime.ForgeBatchTick()
         if not Runtime.ForgeBatchOwns() then return false end
-        if loadError then status("JOURNAL_READ_ERROR "..loadError);return true end
+        if loadError then status("JOURNAL_READ_ERROR "..loadError);return false end
         if Runtime.ForgeUncertain or Config.CloneForgeHold or Runtime.AutoClearTrashErrorBlocked then
             status("LEGACY HOLD: check old receipt");return true
         end
-        if journal and journal.Phase=="REJOIN" then return true end
         if not batch then
             local bag=readBag()
             if not bag or not nativeClean() then status("WAIT NATIVE DATA");return true end
             local sig,key=fingerprint(bag),settings()
-            if journal and journal.Phase=="DONE" and journal.Fingerprint==sig and journal.Settings==key then return false end
+            if journal and journal.Phase=="DONE" and journal.NoRecipe==true
+                and journal.Fingerprint==sig and journal.Settings==key then return false end
             local cap=Runtime.OreBagSnapshot()
-            local high=Config.OreSafetyEnabled and (cap.CanAdd==false or (cap.Known and cap.Used>=cap.ReturnAt))
             local jobs,counts=Runtime.ForgeBatchPlan(bag)
             if #jobs==0 then
-                journal={User=tostring(LocalPlayer.UserId),Job=jobId(),Phase="DONE",Fingerprint=sig,Settings=key}
-                if not save() then return true end
+                journal={User=tostring(LocalPlayer.UserId),Job=jobId(),Phase="DONE",
+                    NoRecipe=true,Rejoin=false,Fingerprint=sig,Settings=key}
+                pcall(save)
                 Config.OreCleanupActive=false
+                Runtime.ForgeBatchPending=false
                 status("NO ELIGIBLE RECIPE | "..Runtime.OreStatusText(cap));return false
             end
-            local retry=journal and journal.RetryFingerprint
-            journal={User=tostring(LocalPlayer.UserId),Job=jobId(),Phase="RUNNING",Rejoin=high or Config.OreCleanupActive==true,
-                Fingerprint=sig,Settings=key,At=0,Attempts=0,RetryFingerprint=retry}
-            if journal.Job=="" or not save() then status("JOURNAL NOT READY; no Forge sent");return true end
+            -- Pre-check Equipment Bag capacity BEFORE starting a batch so a full
+            -- 100/100 bag pauses cleanly and lets AutoBlacklist & DirectOreSell run.
+            local capOK,canAdd=pcall(function()return EquipmentUtil:CheckCanAdd(LocalPlayer,1)end)
+            if capOK and canAdd==false then
+                Runtime.BlacklistNextAttemptAt=0
+                Runtime.ForgeBatchPending=false
+                if os.clock()>=(bagFullNextAt or 0) then
+                    bagFullNextAt=os.clock()+5
+                    status("GEAR BAG FULL — tạm dừng chờ Auto Sell giải phóng túi")
+                end
+                return false
+            end
+            journal={User=tostring(LocalPlayer.UserId),Job=jobId(),Phase="RUNNING",
+                NoRecipe=false,Rejoin=false,Fingerprint=nil,Settings=key,At=0,Attempts=0}
+            if journal.Job=="" or not save() then status("JOURNAL NOT READY; no Forge sent");return false end
             batch={Jobs=jobs,Counts=counts,Done=0,OK=0,Fail=0,Settings=key}
             Runtime.ForgeBatchPending=true
             status("PLAN MYTHIC="..counts.MYTHIC.." KEEP="..counts.KEEP.." NORMAL="..counts.NORMAL.." TOTAL="..#jobs)
             return true
         end
         if settings()~=batch.Settings then finish("SETTINGS CHANGED",false);return true end
-        if not nativeClean() then finish("NATIVE FORGE NOT CLEAN",true);return true end
-        local capOK,canAdd=pcall(function()return EquipmentUtil:CheckCanAdd(LocalPlayer)end)
-        if capOK and canAdd==false then finish("GEAR BAG FULL",false);return true end
+        if not nativeClean() then finish("NATIVE FORGE NOT CLEAN",true);return false end
+        local capOK,canAdd=pcall(function()return EquipmentUtil:CheckCanAdd(LocalPlayer,1)end)
+        if capOK and canAdd==false then
+            Runtime.BlacklistNextAttemptAt=0
+            bagFullNextAt=os.clock()+5
+            finish("GEAR BAG FULL",false)
+            return false
+        end
         local item=batch.Jobs[batch.Done+1]
         if not item then finish("BATCH COMPLETE",false);return true end
         batch.Done=batch.Done+1
