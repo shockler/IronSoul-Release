@@ -4559,7 +4559,7 @@ local function canSellUUID(uuid,policy,owned,previewEntry)
     local exactForgeOutput=(policy=="FORGE_EXACT")
     local info=nil -- reused by the legacy BOW guard below
     local reason="FORGE_EXACT_UUID"
-    if policy=="BLACKLIST" then
+    if policy=="BLACKLIST" or policy=="BLACKLIST_LVFREE" then
         -- Fresh canonical Gear Scanner V2.3 (same path as Gear Score/Equip UI),
         -- every sell attempt. No stale Preview result can authorize deletion.
         local v2=Runtime.GearDPSV2
@@ -4582,12 +4582,27 @@ local function canSellUUID(uuid,policy,owned,previewEntry)
         if type(verified)~="table" or verified.UUID~=tostring(uuid) then
             return false,"BLACKLIST_UUID_NOT_IN_SCANNER"
         end
-        local candidate,why=Runtime.GearBlacklistClassify(verified)
-        if candidate~=true then return false,why or "BLACKLIST_NOT_ELIGIBLE" end
         if verified.Locked~=false or verified.Equipped~=false then
             return false,"BLACKLIST_NATIVE_PROTECTED"
         end
-        reason="BLACKLIST_"..tostring(why)
+        if policy=="BLACKLIST_LVFREE" then
+            local lvCfg=(Config.AutoSellLvFreeTotalStats==true and type(Config.LvFreeMinTotalStats)=="table")
+                and Config.LvFreeMinTotalStats or nil
+            local minStat=lvCfg and verified.ID and tonumber(lvCfg[tostring(verified.ID)]) or nil
+            if not (minStat and minStat>0) then
+                return false,"LVFREE_NOT_CONFIGURED"
+            end
+            local free,freeWhy=Runtime.GearBlacklistLvFreeGuard(verified,owned)
+            if free~=true then return false,freeWhy or "LVFREE_UNVERIFIED" end
+            local total=Runtime.GearTotalStatsPercent and Runtime.GearTotalStatsPercent(verified) or nil
+            if type(total)~="number" then return false,"LVFREE_TOTAL_UNVERIFIED" end
+            if not (total+1e-6<minStat) then return false,"LVFREE_MEETS_MIN_STATS" end
+            reason="BLACKLIST_LVFREE<"..tostring(minStat)
+        else
+            local candidate,why=Runtime.GearBlacklistClassify(verified)
+            if candidate~=true then return false,why or "BLACKLIST_NOT_ELIGIBLE" end
+            reason="BLACKLIST_"..tostring(why)
+        end
     elseif exactForgeOutput then
         local receipt=Runtime.ForgeReceipts and Runtime.ForgeReceipts[uuid]
         if not (receipt and receipt.Exact==true and receipt.Mode=="SELL"
@@ -4830,7 +4845,7 @@ do
                             out.Unknown=out.Unknown+1
                             out.Reasons.LVFREE_TOTAL_UNVERIFIED=(out.Reasons.LVFREE_TOTAL_UNVERIFIED or 0)+1
                         elseif total+1e-6<minStat then
-                            local allowed,why=canSellUUID(entry.UUID,"BLACKLIST",owned,entry)
+                            local allowed,why=canSellUUID(entry.UUID,"BLACKLIST_LVFREE",owned,entry)
                             if allowed then
                                 out.Sell[#out.Sell+1]=entry.UUID
                                 out.LvFreeLowStatSell=out.LvFreeLowStatSell+1
@@ -5071,14 +5086,14 @@ do
             return false -- Never block dungeon on scan failure
         end
         if #preview.Sell==0 then
-            Runtime.BlacklistNextAttemptAt=now+15
+            Runtime.BlacklistNextAttemptAt=now+4
             Runtime.BlacklistLastAction="NO_ELIGIBLE_GEAR"
             return false
         end
         local ok,sold,count,reason=pcall(sellBlacklistBatch,preview)
         Runtime.BlacklistLastAction=(ok and (reason or "BLACKLIST_BATCH"))
             or ("BLACKLIST_STEP_ERROR "..tostring(sold))
-        Runtime.BlacklistNextAttemptAt=os.clock()+15
+        Runtime.BlacklistNextAttemptAt=os.clock()+((ok and sold==true) and 3 or 15)
         if not ok then
             Runtime.Log("BLACKLIST_STEP_ERROR "..tostring(sold))
         elseif sold then
