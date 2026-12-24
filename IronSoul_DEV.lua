@@ -9497,9 +9497,15 @@ function Runtime.CombatTestAllows(slot)
     if slot=="SkillAW" and Config.SkipGiftbreakerG==true then
         local eq=LocalPlayer:FindFirstChild("PlayerEquippedWeapon")
         local aw=eq and eq:GetAttribute("SkillAW")
-        if aw=="ScrollSkill_ChristmasGiftTransform" then return false end
+        if type(aw)=="string" and aw~="" then
+            return aw~="ScrollSkill_ChristmasGiftTransform"
+        end
+        local wpnId=eq and eq:GetAttribute("WeaponId")
         local c=Runtime.SkillProfileCache and Runtime.SkillProfileCache.SkillAW
-        if c and c.Profile and c.Profile.Id=="ScrollSkill_ChristmasGiftTransform" then return false end
+        if c and c.Profile and c.Profile.Id=="ScrollSkill_ChristmasGiftTransform"
+            and (wpnId==nil or c.WeaponId==wpnId) then
+            return false
+        end
     end
     return true
 end
@@ -9555,7 +9561,14 @@ function Runtime.ResolveSkillProfile(slot,force)
     local eq=LocalPlayer:FindFirstChild("PlayerEquippedWeapon")
     local rep=(slot=="BaseAttack" and eq) and eq:GetAttribute("BaseAttackReplace") or nil
     if type(rep)~="string" or rep=="" then rep=nil end
-    if not force and cache and now-cache.At<.40 and (slot~="BaseAttack" or cache.ReplaceId==rep) then return cache.Profile end
+    local curWpn=eq and eq:GetAttribute("WeaponId") or nil
+    local curAttr=(slot=="SkillAW" and eq) and eq:GetAttribute("SkillAW") or nil
+    if not force and cache and now-cache.At<.40
+        and (slot~="BaseAttack" or cache.ReplaceId==rep)
+        and cache.WeaponId==curWpn
+        and (slot~="SkillAW" or cache.AttrId==curAttr) then
+        return cache.Profile
+    end
     local ok,profile,reason=pcall(function()
         local util=Runtime.NightWeaponUtil or Framework.Modules.WeaponUtil
         if not util then return nil,"WeaponUtil unavailable" end
@@ -9621,7 +9634,7 @@ function Runtime.ResolveSkillProfile(slot,force)
         Runtime.SkillProfileChanges=Runtime.SkillProfileChanges+1
         Runtime.Log("SKILL_CHANGED "..slot.." "..cache.Profile.Id.." -> "..profile.Id.." ("..profile.Count.." phases)")
     end
-    Runtime.SkillProfileCache[slot]={At=now,Profile=profile,Reason=reason,ReplaceId=rep}
+    Runtime.SkillProfileCache[slot]={At=now,Profile=profile,Reason=reason,ReplaceId=rep,WeaponId=curWpn,AttrId=curAttr}
     return profile
 end
 function Runtime.SkillCastPhases(slot)
@@ -9727,7 +9740,9 @@ function Runtime.FastStageSeconds(seconds,minSeconds)
 end
 local unmodifiedSkillPhaseDelay=Runtime.SkillPhaseDelay
 function Runtime.KatanaVerified()
-    if Config.CombatMode~="KATANA" or not Config.AutoCombatPresetEnabled then return false end
+    local isKatanaMode=(Config.CombatMode=="KATANA")
+        or (Config.CombatMode=="UNIVERSAL" and Runtime.ActiveCombatMode=="KATANA")
+    if not isKatanaMode or not Config.AutoCombatPresetEnabled then return false end
     local base=Runtime.ResolveSkillProfile("BaseAttack")
     return base~=nil and base.Id=="NinjaKatana_Atk_R" and base.Count==5
         and (base.WeaponId=="Heavy_Tachi_Spin_S5"
@@ -9780,7 +9795,9 @@ function Runtime.CancelKatanaAnimationStage(slot,profile,index)
     task.spawn(function()
         for _=1,3 do
             task.wait(.035)
-            if Config.KatanaCancelAnimation~=true or Config.CombatMode~="KATANA"
+            local isKatanaMode=(Config.CombatMode=="KATANA")
+                or (Config.CombatMode=="UNIVERSAL" and Runtime.ActiveCombatMode=="KATANA")
+            if Config.KatanaCancelAnimation~=true or not isKatanaMode
                 or LocalPlayer.Character~=char or Runtime.Owner or Runtime.RouteBusy
                 or not Runtime.Alive or isTransitioning()
                 or not Runtime.SkillProfileIsCurrent(slot,profile) then break end
@@ -9878,7 +9895,8 @@ function Runtime.GetSkillCastElevation(slot,profile)
     if Config.AutoCombatPresetEnabled and tonumber(Config.HoverHeight)==20
         and not Config.UndergroundHover
         and Config.CombatMode~="ASTRAL_UG" and Config.CombatMode~="GUN_UG"
-        and not ((Config.CombatMode=="MELEE" or Config.CombatMode=="RANGE")
+        and not ((Config.CombatMode=="MELEE" or Config.CombatMode=="RANGE"
+            or Config.CombatMode=="KATANA" or Config.CombatMode=="UNIVERSAL")
             and Config.UndergroundModeEnabled) then
         return "DESCEND","HOVER20_DEFAULT",id
     end
@@ -11092,9 +11110,10 @@ local function executeCombat(myRoot, targetRoot)
                 -- keep fighting from hover instead of stalling every slot.
                 -- Never bypass owner, cooldown, busy, transition or skill checks.
                 if not skillLaunched and failReason=="UNSAFE_CAST_POSITION"
-                    and fastCastActive() and Runtime.IsAstralRastar()
-                    and (slot=="SkillU" or slot=="SkillAW")
-                    and Runtime.GetSkillCastDirection(slot)=="HOVER" then
+                    and ((slot=="SkillAW")
+                        or (fastCastActive() and Runtime.IsAstralRastar()
+                            and slot=="SkillU"
+                            and Runtime.GetSkillCastDirection(slot)=="HOVER")) then
                     skillLaunched=launchStandardSkill(slot,targetRoot,now)
                     if skillLaunched then
                         Runtime.Log("NO_FEAR_AERIAL_FALLBACK "..slot.." no safe cast floor")
