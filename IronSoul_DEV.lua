@@ -5487,6 +5487,163 @@ local function forgeRecipe(recipe,craftType,batch,disposition)
 	return result
 end
 
+-- Auto-recover a stuck server-side Forge (e.g. ForgeState="QTE" or unclaimed ForgeResult
+-- left behind after a crash/disconnect) so DirectOreSell and ForgeBatch never deadlock on
+-- NATIVE_FORGE_BUSY. Never interferes if the native Forge UI is visibly open.
+function Runtime.RecoverStuckNativeForge()
+	if not Runtime.Alive or not GamePlaceUtil:IsMain() or isTransitioning() then return false end
+	if Runtime.ForgeBusy or Runtime.Owner or Runtime.EntryBusy or Runtime.ShopBusy
+		or Runtime.BatchActive or Runtime.CloneForgeBusy or Runtime.SellBusy
+		or Runtime.DirectOreSellBusy or Runtime.ForgeUncertain or Runtime.StuckForgeRecovering then
+		return false
+	end
+	if os.clock() < (Runtime.StuckForgeNextAt or 0) then return false end
+	local autoEnabled = Config.DirectOreSellEnabled or Config.MythicTrashEnabled
+		or Config.CloneForgeEnabled or Config.AutoClearTrash or Config.AutoForge
+		or (Runtime.Lv40Route and Runtime.Lv40Route.Enabled)
+	if not autoEnabled then return false end
+	-- Never interrupt a manual Forge session when the native UI is open.
+	local main = PlayerGui:FindFirstChild("MainGuiIgnoreGuiInset")
+	if main then
+		for _, wName in ipairs({"ScreenForging", "ScreenForgeResult"}) do
+			local v = main:FindFirstChild(wName)
+			if v and v.Visible then return false end
+		end
+	end
+	local okData, native = pcall(function() return ForgeUtil:GetForgeData(LocalPlayer) end)
+	local okRes, pendingResult = pcall(function() return ForgeUtil:GetResult(LocalPlayer) end)
+	if not okData or not okRes then return false end
+	local hasStuckState = type(native) == "table" and native.ForgeState ~= nil
+	local hasPendingResult = type(pendingResult) == "table" and pendingResult.ID ~= nil
+	if not hasStuckState and not hasPendingResult then
+		Runtime.StuckForgeFailures = 0
+		return false
+	end
+	-- Ensure equipment bag has room to receive the stuck forge output.
+	local capOK, canAdd = pcall(function() return EquipmentUtil:CheckCanAdd(LocalPlayer, 1) end)
+	if capOK and canAdd == false then
+		Runtime.BlacklistNextAttemptAt = 0
+		Runtime.StuckForgeNextAt = os.clock() + 8
+		StatusLbl.Text = "Status: Kẹt Forge cũ + túi đồ đầy — chạy Auto Sell để giải phóng chỗ"
+		if Config.AutoSellBlacklist and Runtime.AutoBlacklistStep and not (Runtime.Lv40Route and Runtime.Lv40Route.Enabled) then
+			pcall(Runtime.AutoBlacklistStep)
+		end
+		return false
+	end
+	assert(ForgeRF, "Thiếu ForgeRF")
+	local token = Runtime.Acquire("FORGE")
+	if not token then return false end
+	Runtime.StuckForgeRecovering = true
+	local epoch, character = Runtime.CharacterEpoch, LocalPlayer.Character
+	local function invokeForge(action, ...)
+		checkRunning()
+		assert(GamePlaceUtil:IsMain() and not isTransitioning()
+			and epoch == Runtime.CharacterEpoch and character == LocalPlayer.Character, "LOBBY_CHANGED")
+		local args = table.pack(...)
+		local finished, response
+		task.spawn(function()
+			response = table.pack(pcall(function() return ForgeRF:InvokeServer(action, table.unpack(args, 1, args.n)) end))
+			finished = true
+		end)
+		assert(waitUntil(function() return finished end, 12), "STUCK_FORGE_TIMEOUT_" .. tostring(action))
+		assert(response[1], tostring(response[2]))
+		assert(response[2] ~= false, "SERVER_REJECT_" .. tostring(action) .. ":" .. tostring(response[3]))
+		return response[2]
+	end
+	local function isCleanNow()
+		local okD, d = pcall(function() return ForgeUtil:GetForgeData(LocalPlayer) end)
+		local okR, r = pcall(function() return ForgeUtil:GetResult(LocalPlayer) end)
+		return okD and okR and type(d) == "table" and d.ForgeState == nil and not (type(r) == "table" and r.ID ~= nil)
+	end
+	local function hasResultNow()
+		local okR, r = pcall(function() return ForgeUtil:GetResult(LocalPlayer) end)
+		return okR and type(r) == "table" and r.ID ~= nil
+	end
+	local function completedQTE()
+		local okD, d = pcall(function() return ForgeUtil:GetForgeData(LocalPlayer) end)
+		return okD and type(d) == "table" and type(d.QTE) == "table" and tonumber(d.QTE.Times) or 0
+	end
+
+	Runtime.Log(string.format("STUCK_FORGE_RECOVER_START state=%s ores=%s pendingResult=%s",
+		tostring(native and native.ForgeState), tostring(native and native.OresNum), tostring(pendingResult and pendingResult.ID)))
+	StatusLbl.Text = "Status: Tự hoàn tất món Forge bị kẹt (QTE Rating 15)..."
+
+	local ok, err = pcall(function()
+		-- Phase 1: Finish any remaining QTEs and invoke ForgeFinish
+		if not hasResultNow() and not isCleanNow() then
+			local curData = ForgeUtil:GetForgeData(LocalPlayer)
+			local oresNum = type(curData) == "table" and tonumber(curData.OresNum) or 0
+			local qteCfg = oresNum > 0 and ForgeUtil:GetForgeQTE(oresNum) or nil
+			local totalQTE = qteCfg and tonumber(qteCfg.QT) or 0
+			local usedUUIDs = {}
+			if totalQTE > 0 then
+				for i = completedQTE() + 1, totalQTE do
+					if hasResultNow() or isCleanNow() then break end
+					local qteUUID = nil
+					local t0 = os.clock()
+					repeat
+						checkRunning()
+						pcall(function()
+							local qteObj = ForgeUtil:GetQTE(LocalPlayer)
+							if not (qteObj and qteObj.UUID) then
+								local fd = ForgeUtil:GetForgeData(LocalPlayer)
+								qteObj = type(fd) == "table" and fd.QTE or nil
+							end
+							if qteObj and qteObj.UUID and not usedUUIDs[qteObj.UUID] then
+								qteUUID = qteObj.UUID
+							end
+						end)
+						if not qteUUID then task.wait(0.05) end
+					until qteUUID or hasResultNow() or isCleanNow() or (os.clock() - t0 > 6.0)
+					if hasResultNow() or isCleanNow() then break end
+					assert(qteUUID, "STUCK_FORGE_QTE_UUID_TIMEOUT_" .. tostring(i))
+					usedUUIDs[qteUUID] = true
+					invokeForge("QTE", {["UUID"] = qteUUID, ["Rating"] = 15})
+					assert(waitUntil(function()
+						return completedQTE() >= i or hasResultNow() or isCleanNow()
+					end, 6), "STUCK_FORGE_QTE_UNCONFIRMED_" .. tostring(i))
+				end
+			end
+			if not hasResultNow() and not isCleanNow() then
+				invokeForge("ForgeFinish")
+				assert(waitUntil(function()
+					return hasResultNow() or isCleanNow()
+				end, 6), "STUCK_FORGE_FINISH_NO_RESULT")
+			end
+		end
+		-- Phase 2: Claim pending ForgeResult
+		if hasResultNow() then
+			invokeForge("ForgeResult", true)
+			assert(waitUntil(isCleanNow, 8), "STUCK_FORGE_CLAIM_UNCONFIRMED")
+		end
+		-- Close Forge UI only if it opened unexpectedly
+		pcall(function()
+			local m = PlayerGui:FindFirstChild("MainGuiIgnoreGuiInset")
+			for _, wName in ipairs({"ScreenForging", "ScreenForgeResult"}) do
+				local v = m and m:FindFirstChild(wName)
+				if v and v.Visible then WindowUtil:Close(wName) end
+			end
+		end)
+	end)
+
+	Runtime.StuckForgeRecovering = false
+	Runtime.Release(token)
+	if ok then
+		Runtime.StuckForgeFailures = 0
+		Runtime.StuckForgeNextAt = 0
+		Runtime.DirectOreSellNextAt = 0
+		Runtime.DirectOreSellSkipForge = false
+		Runtime.BlacklistNextAttemptAt = 0
+		Runtime.Log("STUCK_FORGE_RECOVERED")
+		StatusLbl.Text = "Status: Đã xử lý xong món Forge bị kẹt — tiếp tục Auto!"
+		return true
+	end
+	Runtime.StuckForgeFailures = math.min((Runtime.StuckForgeFailures or 0) + 1, 4)
+	Runtime.StuckForgeNextAt = os.clock() + math.min(60, 10 * 2 ^ (Runtime.StuckForgeFailures - 1))
+	Runtime.Log("STUCK_FORGE_RECOVER_FAILED " .. tostring(err))
+	return false
+end
+
 -- CLONE-FORGE-001: auto Forge once per eligible Lobby tick.
 -- Source recipe/cursor is independent of FEBS and any future DPS Gear Scanner.
 -- Craft stays KEEP; server randomly chooses Helmet/Breastplate for Armor.
@@ -7736,6 +7893,12 @@ task.spawn(function()
 					end
 					return
 				end
+                -- Auto-finish any stuck server-side Forge (QTE / unclaimed result left after disconnect)
+                -- before DirectOreSell or ForgeBatch check native ForgeState.
+                if Runtime.RecoverStuckNativeForge then
+                    stage="RecoverStuckForge"
+                    if Runtime.RecoverStuckNativeForge() then return end
+                end
                 -- Direct Ore Sell reads native data, never GUI visibility.
                 -- On failure, skip transactions this tick and allow capacity-gated Farm.
                 local skipOreTransactions=false
